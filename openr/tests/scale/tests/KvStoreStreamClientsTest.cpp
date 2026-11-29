@@ -40,6 +40,8 @@ namespace openr {
 namespace {
 
 using thrift::StreamEndReason;
+using thrift::StreamEventKind;
+using thrift::StreamExpectationStatus;
 using thrift::StreamSubscriberState;
 using StatsPredicate = std::function<bool(const thrift::StreamClientsStats&)>;
 
@@ -311,6 +313,24 @@ class KvStoreStreamClientsTest : public ::testing::Test {
     return clients_->getStats().subscribers()->at(id);
   }
 
+  thrift::StreamExpectation
+  expectation(StreamEventKind kind = StreamEventKind::UPDATE) const {
+    thrift::StreamExpectation spec;
+    spec.subscriberId() = 0;
+    spec.area() = "0";
+    spec.key() = "adj:node1";
+    spec.kind() = kind;
+    spec.timeoutMs() = 10000;
+    return spec;
+  }
+
+  bool
+  waitForStreaming(int32_t id = 0) {
+    return waitForSubscriber(id, [](const auto& sub) {
+      return *sub.state() == StreamSubscriberState::STREAMING;
+    });
+  }
+
   const thrift::Publication snapshot_{
       makePublication({"adj:node1", "prefix:node1"})};
   std::shared_ptr<FakeOpenrCtrlHandler> fake_;
@@ -350,6 +370,139 @@ TEST_F(KvStoreStreamClientsTest, CountsSnapshotAndMessages) {
  * Each subscriber sends the group filter and areas, with "{id}" in the
  * senderId replaced by its id.
  */
+TEST_F(KvStoreStreamClientsTest, MatchesOnlyAnExactFutureUpdate) {
+  auto group = makeSubscriberGroup(2);
+  group.senderId() = "scale-{id}";
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming(0));
+  ASSERT_TRUE(waitForStreaming(1));
+  const auto filters = fake_->subscribeFilters();
+  ASSERT_EQ(2, filters.size());
+  const size_t observer =
+      filters.at(0).senderId().value_or("") == "scale-0" ? 0 : 1;
+  const size_t other = 1 - observer;
+  fake_->publish(observer, makePublication({"adj:node1"}));
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+
+  auto spec = expectation();
+  spec.version() = 1;
+  spec.originatorId() = "node1";
+  spec.value() = "value-adj:node1";
+  const auto id = clients_->armExpectation(spec);
+  EXPECT_EQ(
+      StreamExpectationStatus::PENDING, clients_->getExpectationStatus(0, id));
+  EXPECT_THROW(clients_->armExpectation(spec), std::invalid_argument);
+  EXPECT_THROW(clients_->getExpectationStatus(1, id), std::invalid_argument);
+
+  const auto exact = makePublication({"adj:node1"});
+  auto wrongArea = exact;
+  wrongArea.area() = "1";
+  auto wrongVersion = exact;
+  wrongVersion.keyVals()->at("adj:node1").version() = 2;
+  auto wrongOriginator = exact;
+  wrongOriginator.keyVals()->at("adj:node1").originatorId() = "node2";
+  auto wrongValue = exact;
+  wrongValue.keyVals()->at("adj:node1").value() = "different";
+  auto ttlOnly = exact;
+  ttlOnly.keyVals()->at("adj:node1").value().reset();
+  fake_->publish(other, exact);
+  fake_->publish(observer, std::move(wrongArea));
+  fake_->publish(observer, std::move(wrongVersion));
+  fake_->publish(observer, std::move(wrongOriginator));
+  fake_->publish(observer, std::move(wrongValue));
+  fake_->publish(observer, std::move(ttlOnly));
+  fake_->publish(observer, makePublication({"adj:node10"}));
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 7; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::PENDING, clients_->getExpectationStatus(0, id));
+
+  fake_->publish(observer, exact);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 8; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::SATISFIED,
+      clients_->getExpectationStatus(0, id));
+}
+
+TEST_F(KvStoreStreamClientsTest, ExpiryMakesAbsenceAssertionFail) {
+  start(makeConfig(makeSubscriberGroup()));
+  ASSERT_TRUE(waitForStreaming());
+
+  auto spec = expectation(StreamEventKind::EXPIRY);
+  spec.absent() = true;
+  const auto id = clients_->armExpectation(spec);
+  fake_->publish(0, makePublication({"adj:node1"}));
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::PENDING, clients_->getExpectationStatus(0, id));
+
+  auto expiry = makePublication({});
+  expiry.expiredKeys() = {"adj:node1"};
+  fake_->publish(0, std::move(expiry));
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 2; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::UNEXPECTED_EVENT,
+      clients_->getExpectationStatus(0, id));
+}
+
+TEST_F(KvStoreStreamClientsTest, ReturnsDistinctVerdictsAtDeadline) {
+  start(makeConfig(makeSubscriberGroup()));
+  ASSERT_TRUE(waitForStreaming());
+  auto spec = expectation();
+  spec.timeoutMs() = 1;
+  folly::SaturatingSemaphore<true> deadline;
+  for (const auto absent : {false, true}) {
+    spec.absent() = absent;
+    const auto id = clients_->armExpectation(spec);
+    // An unsignalled timed wait gives the observation clock time to expire.
+    ASSERT_FALSE(deadline.try_wait_for(std::chrono::milliseconds(50)));
+    EXPECT_EQ(
+        absent ? StreamExpectationStatus::SATISFIED
+               : StreamExpectationStatus::TIMED_OUT,
+        clients_->getExpectationStatus(0, id));
+  }
+}
+
+TEST_F(KvStoreStreamClientsTest, DisconnectCannotSatisfyWithReplacementStream) {
+  start(makeConfig(makeSubscriberGroup()));
+  ASSERT_TRUE(waitForStreaming());
+
+  auto spec = expectation();
+  spec.absent() = true;
+  const auto id = clients_->armExpectation(spec);
+  fake_->complete(0);
+  ASSERT_TRUE(waitForSubscriptions(0, 2));
+  ASSERT_TRUE(waitForStreaming());
+  fake_->publish(1, makePublication({"adj:node1"}));
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::INTERRUPTED,
+      clients_->getExpectationStatus(0, id));
+  EXPECT_NE(id, clients_->armExpectation(spec));
+  EXPECT_THROW(clients_->getExpectationStatus(0, id), std::invalid_argument);
+}
+
+TEST_F(KvStoreStreamClientsTest, RejectsUnsoundAbsenceObserver) {
+  auto group = makeSubscriberGroup();
+  group.keyPrefixes() = {"adj:"};
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming());
+
+  auto spec = expectation();
+  spec.absent() = true;
+  EXPECT_THROW(clients_->armExpectation(spec), std::invalid_argument);
+  spec.absent() = false;
+  spec.area() = "99";
+  EXPECT_THROW(clients_->armExpectation(spec), std::invalid_argument);
+}
+
 TEST_F(KvStoreStreamClientsTest, SendsGroupFilter) {
   auto group = makeSubscriberGroup(2);
   group.keyPrefixes() = {"adj:", "prefix:"};

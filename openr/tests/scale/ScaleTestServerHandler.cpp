@@ -385,4 +385,32 @@ ScaleTestServerHandler::sync_getStreamClientsStats(
   out = (*clients)->getStats();
 }
 
+int64_t
+ScaleTestServerHandler::sync_armStreamExpectation(
+    std::unique_ptr<thrift::StreamExpectation> spec) {
+  auto clients = streamClients_.rlock();
+  if (!*clients) {
+    throw makeStreamClientError("Stream clients are not running");
+  }
+  try {
+    return (*clients)->armExpectation(*spec);
+  } catch (const std::invalid_argument& ex) {
+    throw makeStreamClientError(ex.what());
+  }
+}
+
+thrift::StreamExpectationStatus
+ScaleTestServerHandler::sync_getStreamExpectationStatus(
+    int32_t subscriberId, int64_t id) {
+  auto clients = streamClients_.rlock();
+  if (!*clients) {
+    throw makeStreamClientError("Stream clients are not running");
+  }
+  try {
+    return (*clients)->getExpectationStatus(subscriberId, id);
+  } catch (const std::invalid_argument& ex) {
+    throw makeStreamClientError(ex.what());
+  }
+}
+
 } // namespace openr

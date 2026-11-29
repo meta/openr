@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -19,6 +21,7 @@
 
 #include <fmt/format.h>
 #include <folly/CancellationToken.h>
+#include <folly/Random.h>
 #include <folly/SocketAddress.h>
 #include <folly/Synchronized.h>
 #include <folly/coro/BlockingWait.h>
@@ -40,6 +43,14 @@ namespace openr {
 namespace detail {
 
 struct StreamSubscriber {
+  struct Observation {
+    int64_t id;
+    thrift::StreamExpectation spec;
+    std::chrono::steady_clock::time_point deadline;
+    thrift::StreamExpectationStatus status{
+        thrift::StreamExpectationStatus::PENDING};
+  };
+
   /*
    * Settings that change() writes. Each change cancels `wake`, which ends
    * the current stall or read-delay wait; a reconnect also cancels
@@ -52,6 +63,9 @@ struct StreamSubscriber {
     bool stalled{false};
     folly::CancellationSource wake;
     folly::CancellationSource reconnect;
+    bool live{false};
+    std::set<std::string> snapshotAreas;
+    std::optional<Observation> observation;
   };
 
   int32_t id{0};
@@ -60,6 +74,7 @@ struct StreamSubscriber {
   int32_t reconnectDelayMs{0};
   folly::EventBase* evb{nullptr};
   folly::Synchronized<Control> control;
+  std::atomic<int64_t> observing{0};
   folly::Synchronized<thrift::StreamSubscriberStats> stats;
 };
 
@@ -79,6 +94,8 @@ namespace {
 using detail::StreamPoller;
 using detail::StreamSubscriber;
 using thrift::StreamEndReason;
+using thrift::StreamEventKind;
+using thrift::StreamExpectationStatus;
 using thrift::StreamSubscriberState;
 using Clock = std::chrono::steady_clock;
 using Notify = std::function<void()>;
@@ -210,11 +227,87 @@ setState(
 }
 
 void
+finishObservation(
+    StreamSubscriber& sub,
+    StreamSubscriber::Control& control,
+    StreamExpectationStatus status) {
+  if (control.observation &&
+      control.observation->status == StreamExpectationStatus::PENDING) {
+    control.observation->status = status;
+    sub.observing.store(0, std::memory_order_release);
+  }
+}
+
+void
+expireObservation(StreamSubscriber& sub, StreamSubscriber::Control& control) {
+  if (control.observation && Clock::now() >= control.observation->deadline) {
+    finishObservation(
+        sub,
+        control,
+        *control.observation->spec.absent()
+            ? StreamExpectationStatus::SATISFIED
+            : StreamExpectationStatus::TIMED_OUT);
+  }
+}
+
+bool
+matchesPublication(
+    const thrift::StreamExpectation& spec, const thrift::Publication& pub) {
+  if (*spec.area() != *pub.area()) {
+    return false;
+  }
+  if (*spec.kind() == StreamEventKind::EXPIRY) {
+    const auto& expired = *pub.expiredKeys();
+    return std::find(expired.begin(), expired.end(), *spec.key()) !=
+        expired.end();
+  }
+  const auto it = pub.keyVals()->find(*spec.key());
+  if (it == pub.keyVals()->end()) {
+    return false;
+  }
+  const auto& value = it->second;
+  return value.value().has_value() &&
+      (!spec.version().has_value() || *spec.version() == *value.version()) &&
+      (!spec.originatorId().has_value() ||
+       *spec.originatorId() == *value.originatorId()) &&
+      (!spec.value().has_value() || *spec.value() == *value.value());
+}
+
+void
+observeMessage(StreamSubscriber& sub, const thrift::Publication& pub) {
+  const auto id = sub.observing.load(std::memory_order_acquire);
+  if (id == 0) {
+    return;
+  }
+  auto control = sub.control.wlock();
+  const auto& observation = control->observation;
+  if (!observation || observation->id != id ||
+      observation->status != StreamExpectationStatus::PENDING ||
+      Clock::now() >= observation->deadline) {
+    return;
+  }
+  if (matchesPublication(observation->spec, pub)) {
+    finishObservation(
+        sub,
+        *control,
+        *observation->spec.absent() ? StreamExpectationStatus::UNEXPECTED_EVENT
+                                    : StreamExpectationStatus::SATISFIED);
+  }
+}
+
+void
+invalidateStream(StreamSubscriber& sub, StreamSubscriber::Control& control) {
+  control.live = false;
+  finishObservation(sub, control, StreamExpectationStatus::INTERRUPTED);
+}
+
+void
 recordEnd(
     StreamSubscriber& sub,
     StreamEndReason reason,
     std::string error,
     const Notify& notify) {
+  sub.control.withWLock([&](auto& control) { invalidateStream(sub, control); });
   XLOGF(
       INFO,
       "[STREAM-CLIENT] Subscriber {} stream ended: {} {}",
@@ -325,8 +418,7 @@ subscribeOnce(
     const Notify& notify,
     folly::CancellationToken reconnect) {
   const auto cancel = folly::cancellation_token_merge(
-      co_await folly::coro::co_current_cancellation_token,
-      std::move(reconnect));
+      co_await folly::coro::co_current_cancellation_token, reconnect);
   const auto bufferSize = sub.control.rlock()->bufferSize;
   updateStats(sub.stats, notify, [](auto& stats) {
     stats.state() = StreamSubscriberState::CONNECTING;
@@ -358,6 +450,17 @@ subscribeOnce(
   recordSnapshot(sub, response->response, elapsedMs(start), notify);
 
   auto stream = std::move(response->stream).toAsyncGenerator();
+  sub.control.withWLock([&](auto& control) {
+    if (cancel.isCancellationRequested() ||
+        reconnect != control.reconnect.getToken()) {
+      return;
+    }
+    control.snapshotAreas.clear();
+    for (const auto& pub : response->response) {
+      control.snapshotAreas.insert(*pub.area());
+    }
+    control.live = true;
+  });
   while (co_await waitWhileStalled(sub, cancel, notify)) {
     auto message = co_await folly::coro::co_awaitTry(
         folly::coro::co_withCancellation(cancel, stream.next()));
@@ -370,6 +473,7 @@ subscribeOnce(
       recordEnd(sub, StreamEndReason::COMPLETED, "", notify);
       co_return;
     }
+    observeMessage(sub, *next);
     recordMessage(sub, *next, notify);
     co_await waitReadDelay(sub, cancel);
   }
@@ -598,7 +702,10 @@ KvStoreStreamClients::change(const thrift::StreamSubscriberChange& change) {
       control.stalled = change.stalled().value_or(control.stalled);
       cancelled.push_back(std::exchange(control.wake, {}));
       if (*change.reconnect()) {
+        invalidateStream(*sub, control);
         cancelled.push_back(std::exchange(control.reconnect, {}));
+      } else if (control.stalled || control.readDelayMs > 0) {
+        finishObservation(*sub, control, StreamExpectationStatus::INTERRUPTED);
       }
       sub->stats.withWLock([&](auto& stats) {
         stats.readDelayMs() = control.readDelayMs;
@@ -610,6 +717,82 @@ KvStoreStreamClients::change(const thrift::StreamSubscriberChange& change) {
       source.requestCancellation();
     }
   }
+}
+
+int64_t
+KvStoreStreamClients::armExpectation(const thrift::StreamExpectation& spec) {
+  const auto subscriberId = *spec.subscriberId();
+  if (subscriberId < 0 ||
+      static_cast<size_t>(subscriberId) >= subscribers_.size()) {
+    throw std::invalid_argument(
+        fmt::format("Unknown subscriber id {}", subscriberId));
+  }
+  if (spec.area()->empty() || spec.key()->empty()) {
+    throw std::invalid_argument("Expect an exact, nonempty area and key");
+  }
+  const auto timeoutMs = *spec.timeoutMs();
+  if (timeoutMs < 1 || timeoutMs > 300000) {
+    throw std::invalid_argument("timeoutMs must be in 1..300000");
+  }
+  if (*spec.kind() != StreamEventKind::UPDATE &&
+      *spec.kind() != StreamEventKind::EXPIRY) {
+    throw std::invalid_argument("Unknown stream event kind");
+  }
+  if (*spec.kind() == StreamEventKind::EXPIRY &&
+      (spec.version() || spec.originatorId() || spec.value())) {
+    throw std::invalid_argument("An expiry carries only the key");
+  }
+  if (spec.version() && *spec.version() <= 0) {
+    throw std::invalid_argument("version must be positive");
+  }
+
+  auto& sub = *subscribers_.at(subscriberId);
+  auto control = sub.control.wlock();
+  if (!control->live || control->stalled || control->readDelayMs != 0) {
+    throw std::invalid_argument(
+        "Subscriber must be streaming without a stall or read delay");
+  }
+  if (!sub.areas.empty() && !control->snapshotAreas.contains(*spec.area())) {
+    throw std::invalid_argument(
+        "Subscriber snapshot does not include the area");
+  }
+  if (*spec.absent() &&
+      (!control->snapshotAreas.contains(*spec.area()) ||
+       !sub.filter.keys()->empty())) {
+    throw std::invalid_argument(
+        "An absence check requires an area in the snapshot and no key filter");
+  }
+  expireObservation(sub, *control);
+  if (control->observation &&
+      control->observation->status == StreamExpectationStatus::PENDING) {
+    throw std::invalid_argument("Subscriber already has a pending expectation");
+  }
+  // Do not reuse ids when the stream client set is replaced.
+  static std::atomic<int64_t> nextId{
+      static_cast<int64_t>(folly::Random::secureRand64(1, uint64_t{1} << 62))};
+  const auto id = nextId.fetch_add(1, std::memory_order_relaxed);
+  const auto now = Clock::now();
+  control->observation.emplace(
+      StreamSubscriber::Observation{
+          id, spec, now + std::chrono::milliseconds(timeoutMs)});
+  sub.observing.store(id, std::memory_order_release);
+  return id;
+}
+
+thrift::StreamExpectationStatus
+KvStoreStreamClients::getExpectationStatus(int32_t subscriberId, int64_t id) {
+  if (subscriberId < 0 ||
+      static_cast<size_t>(subscriberId) >= subscribers_.size()) {
+    throw std::invalid_argument(
+        fmt::format("Unknown subscriber id {}", subscriberId));
+  }
+  auto& sub = *subscribers_.at(subscriberId);
+  auto control = sub.control.wlock();
+  if (!control->observation || control->observation->id != id) {
+    throw std::invalid_argument("Unknown or replaced stream expectation id");
+  }
+  expireObservation(sub, *control);
+  return control->observation->status;
 }
 
 thrift::StreamClientsStats

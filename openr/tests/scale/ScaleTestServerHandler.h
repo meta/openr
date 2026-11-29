@@ -77,6 +77,10 @@ class ScaleTestServerHandler
       std::unique_ptr<thrift::StreamSubscriberChange> change) override;
   void sync_stopStreamClients() override;
   void sync_getStreamClientsStats(thrift::StreamClientsStats& out) override;
+  int64_t sync_armStreamExpectation(
+      std::unique_ptr<thrift::StreamExpectation> spec) override;
+  thrift::StreamExpectationStatus sync_getStreamExpectationStatus(
+      int32_t subscriberId, int64_t id) override;
 
  private:
   // Snapshot the current session under rlock, then release.

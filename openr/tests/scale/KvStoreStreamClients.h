@@ -72,6 +72,11 @@ class KvStoreStreamClients {
 
   thrift::StreamClientsStats getStats() const;
 
+  // One observation slot per subscriber. A new arm replaces a terminal slot.
+  int64_t armExpectation(const thrift::StreamExpectation& spec);
+  thrift::StreamExpectationStatus getExpectationStatus(
+      int32_t subscriberId, int64_t id);
+
   /*
    * The DUT fb303 counters that match `regex`, read on a new connection, e.g.
    * "^subscribers\\.kvstore". Blocks until the DUT answers or the RPC fails.

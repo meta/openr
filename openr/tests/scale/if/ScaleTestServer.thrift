@@ -261,6 +261,36 @@ struct StreamClientsStats {
   3: list<StreamPollerStats> pollers;
 }
 
+// An exact, future publication on one live KvStore subscription.
+enum StreamEventKind {
+  UNKNOWN = 0,
+  UPDATE = 1,
+  EXPIRY = 2,
+}
+
+struct StreamExpectation {
+  1: i32 subscriberId;
+  2: string area;
+  3: string key;
+  4: StreamEventKind kind;
+  // Observation window from arm, in ms (1 through 300000).
+  5: i32 timeoutMs;
+  // Succeed if no matching publication is received during the window.
+  6: bool absent = false;
+  // Exact matches for UPDATE. An EXPIRY carries only the key.
+  7: optional i64 version;
+  8: optional string originatorId;
+  9: optional binary value;
+}
+
+enum StreamExpectationStatus {
+  PENDING = 0,
+  SATISFIED = 1,
+  TIMED_OUT = 2,
+  UNEXPECTED_EVENT = 3,
+  INTERRUPTED = 4,
+}
+
 enum SetupErrorReason {
   TOPOLOGY_INVALID = 1,
   DUT_UNREACHABLE = 2,
@@ -414,4 +444,13 @@ service ScaleTestServer {
   void stopStreamClients() throws (1: StreamClientError notStarted);
   // running is false when no stream clients run.
   StreamClientsStats getStreamClientsStats();
+
+  // Arm before the lab trigger. Returns an id for this subscription slot.
+  i64 armStreamExpectation(1: StreamExpectation spec) throws (
+    1: StreamClientError invalid,
+  );
+  StreamExpectationStatus getStreamExpectationStatus(
+    1: i32 subscriberId,
+    2: i64 id,
+  ) throws (1: StreamClientError invalid);
 }
