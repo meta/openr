@@ -15,6 +15,8 @@ counts as a CONNECTION end, and the client retries.
 
 Subcommands:
   stream-start --config <yaml>  Start stream subscribers and pollers.
+  stream-arm-expect --config    Arm an exact publication expectation from YAML.
+  stream-expect                 Report the verdict for an armed expectation.
   stream-change [options]       Change the read delay, stall, buffer size, or
                                 reconnect subscribers.
   stream-stop                   Stop the stream clients.
@@ -38,6 +40,9 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     LinkRef,
     StreamClientsConfig,
     StreamClientsStats,
+    StreamEventKind,
+    StreamExpectation,
+    StreamExpectationStatus,
     StreamPollerGroup,
     StreamSubscriberChange,
     StreamSubscriberGroup,
@@ -218,6 +223,86 @@ async def cmd_stream_start(client: Any, args: argparse.Namespace) -> int:
         f"{sum(g.count for g in config.subscribers)} subscribers, "
         f"{sum(g.count for g in config.pollers)} pollers"
     )
+    return 0
+
+
+def _parse_update_match(doc: Mapping[str, Any], kind: str) -> dict[str, Any]:
+    fields = {"version", "originator_id", "value_hex"} & doc.keys()
+    if kind == "expiry" and fields:
+        raise ValueError("expiry carries only the key")
+    version = doc.get("version")
+    if "version" in fields and (type(version) is not int or not 0 < version < 2**63):
+        raise ValueError("version must be a positive i64")
+    originator_id = doc.get("originator_id")
+    if "originator_id" in fields and not isinstance(originator_id, str):
+        raise ValueError("originator_id must be a string")
+    value = None
+    if "value_hex" in fields:
+        value_hex = doc["value_hex"]
+        if not isinstance(value_hex, str):
+            raise ValueError("value_hex must be a string of hexadecimal bytes")
+        try:
+            value = bytes.fromhex(value_hex)
+        except ValueError as ex:
+            raise ValueError("value_hex must be a string of hexadecimal bytes") from ex
+    return {"version": version, "originatorId": originator_id, "value": value}
+
+
+def _parse_expectation(doc: Any) -> StreamExpectation:
+    required = {"subscriber", "area", "key", "kind", "timeout_ms"}
+    allowed = required | {"absent", "version", "originator_id", "value_hex"}
+    if not isinstance(doc, Mapping):
+        raise ValueError("stream expectation must be a mapping")
+    unknown = doc.keys() - allowed
+    if unknown:
+        raise ValueError(f"unknown expectation fields: {sorted(map(str, unknown))}")
+    if missing := required - doc.keys():
+        raise ValueError(f"missing expectation fields: {sorted(missing)}")
+    subscriber = doc["subscriber"]
+    if type(subscriber) is not int or not 0 <= subscriber < 2**31:
+        raise ValueError("subscriber must be a non-negative i32")
+    timeout_ms = doc["timeout_ms"]
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 300_000:
+        raise ValueError("timeout_ms must be an integer in 1..300000")
+    for name in ("area", "key"):
+        if not isinstance(doc[name], str) or not doc[name]:
+            raise ValueError(f"{name} must be a nonempty string")
+    kind = doc["kind"]
+    if kind not in ("update", "expiry"):
+        raise ValueError("kind must be update or expiry")
+    absent = doc.get("absent", False)
+    if type(absent) is not bool:
+        raise ValueError("absent must be a boolean")
+    return StreamExpectation(
+        subscriberId=subscriber,
+        area=doc["area"],
+        key=doc["key"],
+        kind=StreamEventKind.UPDATE if kind == "update" else StreamEventKind.EXPIRY,
+        timeoutMs=timeout_ms,
+        absent=absent,
+        **_parse_update_match(doc, kind),
+    )
+
+
+async def cmd_stream_arm_expect(client: Any, args: argparse.Namespace) -> int:
+    with open(args.config) as f:
+        spec = _parse_expectation(yaml.safe_load(f))
+    print(await client.armStreamExpectation(spec), flush=True)
+    return 0
+
+
+async def cmd_stream_expect(client: Any, args: argparse.Namespace) -> int:
+    async with asyncio.timeout(305):
+        while True:
+            status = await client.getStreamExpectationStatus(args.subscriber, args.id)
+            if status != StreamExpectationStatus.PENDING:
+                break
+            await asyncio.sleep(0.05)
+    if status != StreamExpectationStatus.SATISFIED:
+        raise ValueError(
+            f"subscriber {args.subscriber}, expectation {args.id}: {status.name}"
+        )
+    print(f"subscriber {args.subscriber}, expectation {args.id}: SATISFIED")
     return 0
 
 
@@ -422,6 +507,8 @@ async def cmd_stream_scenario(client: Any, args: argparse.Namespace) -> int:
 def stream_handlers() -> dict[str, Handler]:
     return {
         "stream-start": cmd_stream_start,
+        "stream-arm-expect": cmd_stream_arm_expect,
+        "stream-expect": cmd_stream_expect,
         "stream-change": cmd_stream_change,
         "stream-stop": cmd_stream_stop,
         "stream-stats": cmd_stream_stats,
@@ -434,6 +521,14 @@ def add_stream_parsers(sub: Any) -> None:
         "stream-start", help="Start KvStore stream clients from a YAML config"
     )
     p_start.add_argument("--config", required=True, help="Path to YAML config file")
+
+    p_arm = sub.add_parser("stream-arm-expect", help="Arm a live KvStore expectation")
+    p_arm.add_argument("--config", required=True, help="Path to expectation YAML")
+    p_expect = sub.add_parser("stream-expect", help="Wait for a KvStore expectation")
+    p_expect.add_argument("--subscriber", type=int, required=True)
+    p_expect.add_argument(
+        "--id", type=int, required=True, help="ID from stream-arm-expect"
+    )
 
     p_change = sub.add_parser("stream-change", help="Change stream subscribers")
     p_change.add_argument(

@@ -138,3 +138,29 @@ and DUT counters after each phase, and stops the clients. `--dut-host` and
 | `stalled` | Subscriber 0 stalls for `--duration`, then resumes.                   |
 | `cap`     | 20 subscribers against the subscriber cap of 16, with no retry.       |
 | `gate`    | 8 stalled subscribers with no buffer hold their snapshot slots against the gate of 4, then resume. |
+
+### Expect a KvStore stream publication
+
+Start the stream clients and use `stream-stats` to confirm that the observer is `STREAMING`. Select the observer by its numeric subscriber ID.
+
+Save `expected-update.yaml` with the exact area and key. Use `kind: update` for a publication with a value or `kind: expiry` for an entry in `expiredKeys`. An update can also match `version`, `originator_id`, and `value_hex` (the exact payload bytes in hexadecimal). An expiry carries only the key.
+
+```yaml
+subscriber: 0
+area: "0"
+key: "adj:lab-switch-1"
+kind: update
+version: 42
+originator_id: "lab-switch-1"
+timeout_ms: 30000
+```
+
+```sh
+id=$(scaletest stream-arm-expect --config expected-update.yaml) || exit 1
+# Run the lab trigger here. For example, change a lab link on the originator.
+scaletest stream-expect --subscriber 0 --id "$id"
+```
+
+The arm command prints an ID after the tester installs the expectation. The window starts at arm time and can span 1 to 300000 milliseconds. Use a streaming subscriber with no read delay. The tester matches live publications as it reads them. The initial snapshot and TTL-only updates cannot satisfy an update expectation. An exact match can occur before `stream-expect` starts. `stream-expect` returns a nonzero status on timeout, interrupted observation, or an invalid ID. A new arm replaces the previous result for that subscriber. A subscriber can have one pending expectation.
+
+Set `absent: true` to fail on the matching event and pass after the full observation window. Use a subscriber with no key filter. List the area explicitly in the subscriber configuration and confirm that the DUT serves it. The tester checks the area against the initial snapshot. A stall, disconnect, or explicit reconnect before the verdict interrupts a pending observation. A negative result applies to the publications received on that subscriber.

@@ -6,8 +6,12 @@
 
 from __future__ import annotations
 
+import io
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from typing import Any
+from unittest.mock import AsyncMock
 
 import later.unittest
 from openr.tests.scale.ScaleTestServer.thrift_types import (
@@ -16,6 +20,9 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamClientsConfig,
     StreamClientsStats,
     StreamEndReason,
+    StreamEventKind,
+    StreamExpectation,
+    StreamExpectationStatus,
     StreamPollerGroup,
     StreamPollerStats,
     StreamSubscriberChange,
@@ -25,8 +32,11 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
 )
 from openr.tests.scale.scripts.scaletest import _parse_args
 from openr.tests.scale.scripts.scaletest_stream import (
+    _parse_expectation,
     build_change,
     build_stream_config,
+    cmd_stream_arm_expect,
+    cmd_stream_expect,
     format_stream_stats,
     run_scenario,
 )
@@ -92,6 +102,78 @@ class BuildStreamConfigTest(unittest.TestCase):
         # A bare scalar would become one key prefix per character.
         with self.assertRaisesRegex(ValueError, r"subscribers\[0\]\.keyPrefixes"):
             build_stream_config({"subscribers": [{"keyPrefixes": "adj:"}]})
+
+
+class StreamExpectationTest(later.unittest.TestCase):
+    async def test_arm_loads_yaml_and_prints_id(self) -> None:
+        client = AsyncMock()
+        client.armStreamExpectation.return_value = 57
+        out = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w") as f:
+            f.write(
+                'subscriber: 2\narea: "0"\nkey: "test:key"\nkind: update\n'
+                'timeout_ms: 1000\nversion: 42\noriginator_id: n1\nvalue_hex: "00ff"\n'
+            )
+            f.flush()
+            args = _parse_args(["stream-arm-expect", "--config", f.name])
+            with redirect_stdout(out):
+                self.assertEqual(await cmd_stream_arm_expect(client, args), 0)
+        client.armStreamExpectation.assert_awaited_once_with(
+            StreamExpectation(
+                subscriberId=2,
+                area="0",
+                key="test:key",
+                kind=StreamEventKind.UPDATE,
+                timeoutMs=1000,
+                version=42,
+                originatorId="n1",
+                value=b"\x00\xff",
+            )
+        )
+        self.assertEqual(out.getvalue(), "57\n")
+
+    async def test_expect_waits_and_returns_terminal_verdict(self) -> None:
+        client = AsyncMock()
+        client.getStreamExpectationStatus.side_effect = [
+            StreamExpectationStatus.PENDING,
+            StreamExpectationStatus.SATISFIED,
+        ]
+        args = _parse_args(["stream-expect", "--subscriber", "2", "--id", "57"])
+        self.assertEqual(await cmd_stream_expect(client, args), 0)
+        self.assertEqual(client.getStreamExpectationStatus.await_count, 2)
+        client.getStreamExpectationStatus.assert_awaited_with(2, 57)
+
+    async def test_expect_raises_on_unsatisfied_verdict(self) -> None:
+        client = AsyncMock()
+        args = _parse_args(["stream-expect", "--subscriber", "2", "--id", "57"])
+        for status in (
+            StreamExpectationStatus.TIMED_OUT,
+            StreamExpectationStatus.UNEXPECTED_EVENT,
+            StreamExpectationStatus.INTERRUPTED,
+        ):
+            with self.subTest(status=status):
+                client.getStreamExpectationStatus.return_value = status
+                with self.assertRaisesRegex(ValueError, status.name):
+                    await cmd_stream_expect(client, args)
+
+    def test_rejects_invalid_expectation_fields(self) -> None:
+        spec = {
+            "subscriber": 2,
+            "area": "0",
+            "key": "test:key",
+            "kind": "expiry",
+            "timeout_ms": 1000,
+        }
+        for fields, error in (
+            ({"version": 1}, "expiry carries only the key"),
+            ({"subscriber": True}, "subscriber"),
+            ({"timeout_ms": 0}, "timeout_ms"),
+            ({"absent": "true"}, "absent must be"),
+            ({"key_prefix": "test:"}, "unknown expectation fields"),
+        ):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(ValueError, error):
+                    _parse_expectation(spec | fields)
 
 
 class BuildChangeTest(unittest.TestCase):
