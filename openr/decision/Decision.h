@@ -67,11 +67,11 @@ class DecisionPendingUpdates {
   void applyLinkStateChange(
       std::string const& nodeName,
       LinkState::LinkStateChange const& change,
-      apache::thrift::optional_field_ref<thrift::PerfEvents const&> perfEvents);
+      thrift::PerfEvents const* FOLLY_NULLABLE perfEvents);
 
   void applyPrefixStateChange(
       folly::F14FastSet<folly::CIDRNetwork>&& change,
-      apache::thrift::optional_field_ref<thrift::PerfEvents const&> perfEvents);
+      thrift::PerfEvents const* FOLLY_NULLABLE perfEvents);
 
   void reset();
 
@@ -90,8 +90,7 @@ class DecisionPendingUpdates {
   }
 
  private:
-  void addUpdate(
-      apache::thrift::optional_field_ref<thrift::PerfEvents const&> perfEvents);
+  void addUpdate(thrift::PerfEvents const* FOLLY_NULLABLE perfEvents);
 
   // tracks how many updates are part of this batch
   uint32_t count_{0};

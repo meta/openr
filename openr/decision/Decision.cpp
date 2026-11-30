@@ -11,6 +11,7 @@
 #include <fmt/ostream.h>
 #include <folly/futures/Future.h>
 #include <folly/logging/xlog.h>
+#include <thrift/lib/cpp2/FieldRef.h>
 #include <utility>
 
 #ifndef NO_FOLLY_EXCEPTION_TRACER
@@ -37,7 +38,7 @@ void
 DecisionPendingUpdates::applyLinkStateChange(
     std::string const& nodeName,
     LinkState::LinkStateChange const& change,
-    apache::thrift::optional_field_ref<thrift::PerfEvents const&> perfEvents) {
+    thrift::PerfEvents const* FOLLY_NULLABLE perfEvents) {
   needsFullRebuild_ |=
       (change.topologyChanged || change.nodeLabelChanged ||
        /*
@@ -51,7 +52,7 @@ DecisionPendingUpdates::applyLinkStateChange(
 void
 DecisionPendingUpdates::applyPrefixStateChange(
     folly::F14FastSet<folly::CIDRNetwork>&& change,
-    apache::thrift::optional_field_ref<thrift::PerfEvents const&> perfEvents) {
+    thrift::PerfEvents const* FOLLY_NULLABLE perfEvents) {
   updatedPrefixes_.insert(change.begin(), change.end());
   addUpdate(perfEvents);
 }
@@ -80,7 +81,7 @@ DecisionPendingUpdates::moveOutEvents() {
 
 void
 DecisionPendingUpdates::addUpdate(
-    apache::thrift::optional_field_ref<thrift::PerfEvents const&> perfEvents) {
+    thrift::PerfEvents const* FOLLY_NULLABLE perfEvents) {
   ++count_;
 
   /*
@@ -866,7 +867,7 @@ Decision::updateKeyInLsdb(
               adjacencyDb,
               area,
               (!initialKvStoreSynced_ || !initialSelfAdjSynced_)),
-          adjacencyDb.perfEvents());
+          apache::thrift::get_pointer(adjacencyDb.perfEvents()));
       return true;
     }
 
@@ -914,7 +915,7 @@ Decision::updateKeyInLsdb(
           *prefixDb.deletePrefix()
               ? prefixState_.deletePrefix(prefixKey)
               : prefixState_.updatePrefix(prefixKey, entry),
-          prefixDb.perfEvents());
+          apache::thrift::get_pointer(prefixDb.perfEvents()));
       return true;
     }
   } catch (const std::exception& e) {
@@ -940,9 +941,7 @@ Decision::deleteKeyFromLsdb(
   if (key.find(Constants::kAdjDbMarker.toString()) == 0) {
     // adjacencyDb: delete keys starting with "adj:"
     pendingUpdates_.applyLinkStateChange(
-        nodeName,
-        areaLinkState.deleteAdjacencyDatabase(nodeName),
-        thrift::PrefixDatabase().perfEvents()); // Empty perf events
+        nodeName, areaLinkState.deleteAdjacencyDatabase(nodeName), nullptr);
     return true;
   }
 
@@ -959,8 +958,7 @@ Decision::deleteKeyFromLsdb(
       return false;
     }
     pendingUpdates_.applyPrefixStateChange(
-        prefixState_.deletePrefix(maybePrefixKey.value()),
-        thrift::PrefixDatabase().perfEvents()); // Empty perf events
+        prefixState_.deletePrefix(maybePrefixKey.value()), nullptr);
     return true;
   }
   return false;
@@ -1039,8 +1037,7 @@ Decision::processStaticRoutesUpdate(DecisionRouteUpdate&& routeUpdate) {
   }
 
   // only apply prefix updates, no full DB rebuild
-  pendingUpdates_.applyPrefixStateChange(
-      std::move(changedPrefixes), thrift::PrefixDatabase().perfEvents());
+  pendingUpdates_.applyPrefixStateChange(std::move(changedPrefixes), nullptr);
 
   rebuildRoutesDebounced_();
 

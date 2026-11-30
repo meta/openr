@@ -63,10 +63,6 @@ const auto addr2VipPrefixEntry =
 const std::chrono::milliseconds debounceTimeoutMin{10};
 const std::chrono::milliseconds debounceTimeoutMax{250};
 
-// Empty Perf Events
-const thrift::AdjacencyDatabase kEmptyAdjDb;
-apache::thrift::optional_field_ref<thrift::PerfEvents const&>
-    kEmptyPerfEventRef{kEmptyAdjDb.perfEvents()};
 } // anonymous namespace
 
 namespace openr {
@@ -3892,10 +3888,10 @@ TEST(DecisionPendingUpdates, needsFullRebuild) {
   LinkState::LinkStateChange linkStateChange;
 
   linkStateChange.linkAttributesChanged = true;
-  updates.applyLinkStateChange("node2", linkStateChange, kEmptyPerfEventRef);
+  updates.applyLinkStateChange("node2", linkStateChange, nullptr);
   EXPECT_FALSE(updates.needsRouteUpdate());
   EXPECT_FALSE(updates.needsFullRebuild());
-  updates.applyLinkStateChange("node1", linkStateChange, kEmptyPerfEventRef);
+  updates.applyLinkStateChange("node1", linkStateChange, nullptr);
   EXPECT_TRUE(updates.needsRouteUpdate());
   EXPECT_TRUE(updates.needsFullRebuild());
 
@@ -3904,14 +3900,14 @@ TEST(DecisionPendingUpdates, needsFullRebuild) {
   EXPECT_FALSE(updates.needsFullRebuild());
   linkStateChange.linkAttributesChanged = false;
   linkStateChange.topologyChanged = true;
-  updates.applyLinkStateChange("node2", linkStateChange, kEmptyPerfEventRef);
+  updates.applyLinkStateChange("node2", linkStateChange, nullptr);
   EXPECT_TRUE(updates.needsRouteUpdate());
   EXPECT_TRUE(updates.needsFullRebuild());
 
   updates.reset();
   linkStateChange.topologyChanged = false;
   linkStateChange.nodeLabelChanged = true;
-  updates.applyLinkStateChange("node2", linkStateChange, kEmptyPerfEventRef);
+  updates.applyLinkStateChange("node2", linkStateChange, nullptr);
   EXPECT_TRUE(updates.needsRouteUpdate());
   EXPECT_TRUE(updates.needsFullRebuild());
 }
@@ -3924,19 +3920,18 @@ TEST(DecisionPendingUpdates, updatedPrefixes) {
   EXPECT_TRUE(updates.updatedPrefixes().empty());
 
   // empty update no change
-  updates.applyPrefixStateChange({}, kEmptyPerfEventRef);
+  updates.applyPrefixStateChange({}, nullptr);
   EXPECT_FALSE(updates.needsRouteUpdate());
   EXPECT_FALSE(updates.needsFullRebuild());
   EXPECT_TRUE(updates.updatedPrefixes().empty());
 
-  updates.applyPrefixStateChange(
-      {addr1Cidr, toIPNetwork(addr2V4)}, kEmptyPerfEventRef);
+  updates.applyPrefixStateChange({addr1Cidr, toIPNetwork(addr2V4)}, nullptr);
   EXPECT_TRUE(updates.needsRouteUpdate());
   EXPECT_FALSE(updates.needsFullRebuild());
   EXPECT_THAT(
       updates.updatedPrefixes(),
       testing::UnorderedElementsAre(addr1Cidr, addr2V4Cidr));
-  updates.applyPrefixStateChange({addr2Cidr}, kEmptyPerfEventRef);
+  updates.applyPrefixStateChange({addr2Cidr}, nullptr);
   EXPECT_TRUE(updates.needsRouteUpdate());
   EXPECT_FALSE(updates.needsFullRebuild());
   EXPECT_THAT(
@@ -4300,7 +4295,7 @@ TEST_F(DecisionFabricTestFixture, MasterUpdatesOnExternalAdjRemoved) {
 TEST(DecisionPendingUpdates, perfEvents) {
   openr::detail::DecisionPendingUpdates updates("node1");
   LinkState::LinkStateChange linkStateChange;
-  updates.applyLinkStateChange("node2", linkStateChange, kEmptyPerfEventRef);
+  updates.applyLinkStateChange("node2", linkStateChange, nullptr);
   EXPECT_THAT(*updates.perfEvents()->events(), testing::SizeIs(1));
   EXPECT_EQ(
       *updates.perfEvents()->events()->front().eventDescr(),
@@ -4312,7 +4307,7 @@ TEST(DecisionPendingUpdates, perfEvents) {
   *earlierEvents.events()->back().nodeName() = "node3";
   *earlierEvents.events()->back().eventDescr() = "EARLIER";
   earlierEvents.events()->back().unixTs() = 1;
-  updates.applyPrefixStateChange({}, perfEventDb.perfEvents());
+  updates.applyPrefixStateChange({}, &earlierEvents);
 
   // expect what we hasd to be displaced by this
   EXPECT_THAT(*updates.perfEvents()->events(), testing::SizeIs(2));
