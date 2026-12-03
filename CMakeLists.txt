@@ -702,6 +702,7 @@ if(BUILD_TESTS)
     SOURCE_VARIABLES
       OPENR_KVSTORE_STREAM_MERGE_BUFFER_SOURCES
       OPENR_KVSTORE_STREAM_REGISTRY_SOURCES
+      OPENR_FIB_STREAM_QUEUE_SOURCES
       OPENR_CTRL_HANDLER_SOURCES
     EXPECTED_SOURCE_COUNT ${OPENR_CTRL_SERVER_EXPECTED_SOURCE_COUNT}
   )
@@ -804,6 +805,14 @@ if(BUILD_TESTS)
       openr_ctrl_handler
       openr_kvstore_wrapper
       openr_test_utils
+    DESTINATION sbin/tests/openr/ctrl-server
+  )
+
+  add_openr_test(FibStreamQueueTest fib_stream_queue_test
+    SOURCES
+      openr/ctrl-server/tests/FibStreamQueueTest.cpp
+    LIBRARIES
+      openr_fib_stream_queue
     DESTINATION sbin/tests/openr/ctrl-server
   )
 
