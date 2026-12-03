@@ -127,7 +127,7 @@ TEST(EvbUtilsTest, TimeoutDoesNotDependOnTargetEventBase) {
   folly::ScopedEventBaseThread evbThread;
   auto blocker = std::make_shared<DelayedCallbackState>();
   auto callbackCompleted = std::make_shared<folly::Baton<>>();
-  evbThread.getEventBase()->runInEventBaseThread([blocker]() {
+  evbThread.getEventBaseKeepAlive()->runInEventBaseThread([blocker]() {
     blocker->started.post();
     blocker->release.try_wait_for(kCallbackWaitTimeout);
     blocker->completed.post();
