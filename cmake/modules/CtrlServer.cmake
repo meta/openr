@@ -13,11 +13,14 @@ set(OPENR_KVSTORE_STREAM_REGISTRY_SOURCES
 set(OPENR_FIB_STREAM_QUEUE_SOURCES
   openr/ctrl-server/FibStreamQueue.cpp
 )
+set(OPENR_FIB_STREAM_REGISTRY_SOURCES
+  openr/ctrl-server/FibStreamRegistry.cpp
+)
 set(OPENR_CTRL_HANDLER_SOURCES
   openr/ctrl-server/OpenrCtrlHandler.cpp
 )
 
-set(OPENR_CTRL_SERVER_EXPECTED_SOURCE_COUNT 4)
+set(OPENR_CTRL_SERVER_EXPECTED_SOURCE_COUNT 5)
 
 # Create the Thrift control-plane handler after all module implementations
 # it dispatches to are available. The broad public dependency surface
@@ -68,6 +71,22 @@ macro(openr_add_ctrl_server_library)
       thrift::rpc
   )
   add_library(OpenR::fib_stream_queue ALIAS openr_fib_stream_queue)
+
+  # Buck2 target: //openr/ctrl-server:fib-stream-registry
+  openr_add_library(
+    NAME openr_fib_stream_registry
+    SOURCES ${OPENR_FIB_STREAM_REGISTRY_SOURCES}
+    PRIVATE_DEPENDENCIES
+      fb303::fb303
+      openr_decision_structs
+    PUBLIC_DEPENDENCIES
+      openr_fib_stream_queue
+      openr_ctrl_cpp2
+      types_cpp2
+      Folly::folly
+      thrift::rpc
+  )
+  add_library(OpenR::fib_stream_registry ALIAS openr_fib_stream_registry)
 
   # Buck2 target: //openr/ctrl-server:openr-ctrl-handler
   openr_add_library(
