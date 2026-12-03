@@ -33,6 +33,21 @@ namespace openr::messaging {
 
 enum class QueueError {
   QUEUE_CLOSED,
+  QUEUE_OVERFLOW,
+};
+
+/*
+ * FIFO budgets, independent of coalescing. A size charge must account for
+ * variable payloads; maxMessages separately bounds queue-entry overhead.
+ * Overflow discards pending data and permanently fails this reader.
+ * An empty queue accepts one update of any byte size. sizeOf runs before
+ * taking the queue lock and must be safe for concurrent calls.
+ */
+template <typename ValueType>
+struct QueueLimits {
+  size_t maxMessages;
+  size_t maxBytes;
+  std::function<size_t(const ValueType&)> sizeOf;
 };
 
 enum class StateSuppressionAction {
@@ -142,6 +157,8 @@ class RQueue {
   // Utility function to retrieve size of pending data in underlying queue
   size_t size();
 
+  std::optional<QueueError> getError() const;
+
   // Utility function to obtain name of the queue
   std::string getReaderId();
 
@@ -173,6 +190,7 @@ class RWQueue {
 
   RWQueue();
   explicit RWQueue(const std::string&);
+  RWQueue(const std::string& queueId, QueueLimits<ValueType> limits);
   /**
    * Construct with an optional push-time coalescer. When set and the queue is
    * non-empty at push time, the incoming value is offered to merge into the
@@ -231,6 +249,7 @@ class RWQueue {
    */
   void close();
   bool isClosed();
+  std::optional<QueueError> getError();
 
   /**
    * Get the queue id (name)
@@ -280,12 +299,16 @@ class RWQueue {
   void setDwellSampleSink(DwellSampleSink sink);
 
  private:
+  /* Requires lock_; direct handoffs do not consume the backlog budget. */
+  bool checkLimits(size_t bytes) const;
+
   // Name/id of the queue
   std::string queueId_;
 
   struct PendingRead {
     folly::fibers::Baton baton;
     std::optional<ValueType> data;
+    QueueError error{QueueError::QUEUE_CLOSED};
   };
 
   class StateSuppressionQueue {
@@ -528,6 +551,9 @@ class RWQueue {
 
   // State of queue
   bool closed_{false};
+  QueueError closeError_{QueueError::QUEUE_CLOSED};
+  std::optional<QueueLimits<ValueType>> limits_;
+  size_t queuedBytes_{0};
 
   // Pending reads - readers are actively waiting for data
   std::deque<std::reference_wrapper<PendingRead>> pendingReads_;
@@ -535,15 +561,20 @@ class RWQueue {
   struct QueuedEntry {
     ValueType value;
     std::chrono::steady_clock::time_point enqueueTime;
+    size_t bytes{0};
 
     /*
      * In-place constructors so emplace_back forwards the value directly into
      * deque storage with a single construction -- no temporary entry.
      */
-    QueuedEntry(ValueType&& v, std::chrono::steady_clock::time_point t)
-        : value(std::move(v)), enqueueTime(t) {}
-    QueuedEntry(const ValueType& v, std::chrono::steady_clock::time_point t)
-        : value(v), enqueueTime(t) {}
+    QueuedEntry(
+        ValueType&& v, std::chrono::steady_clock::time_point t, size_t b = 0)
+        : value(std::move(v)), enqueueTime(t), bytes(b) {}
+    QueuedEntry(
+        const ValueType& v,
+        std::chrono::steady_clock::time_point t,
+        size_t b = 0)
+        : value(v), enqueueTime(t), bytes(b) {}
   };
 
   /*

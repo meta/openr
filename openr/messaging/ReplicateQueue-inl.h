@@ -96,6 +96,21 @@ ReplicateQueue<ValueType>::getReader(
 }
 
 template <typename ValueType>
+RQueue<ValueType>
+ReplicateQueue<ValueType>::getReader(
+    const std::optional<std::string>& readerId, QueueLimits<ValueType> limits) {
+  auto lockedReaders = readers_.wlock();
+  if (closed_) {
+    throw std::runtime_error("queue is closed");
+  }
+  lockedReaders->emplace_back(
+      std::make_shared<RWQueue<ValueType>>(
+          readerId ? *readerId : std::string{}, std::move(limits)));
+  bindRwQueueDwellSink(lockedReaders->back(), queueName_);
+  return RQueue<ValueType>(lockedReaders->back());
+}
+
+template <typename ValueType>
 size_t
 ReplicateQueue<ValueType>::getNumReaders() {
   auto lockedReaders = readers_.wlock();

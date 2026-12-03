@@ -42,6 +42,8 @@ class FibStreamRegistry
       const FibStreamLimits& limits,
       FibStreamQueue::CloseConnection closeConnection = {});
   void fanOut(DecisionRouteUpdate& update, const FibStreamLimits& limits);
+  /* Fail existing subscriptions without closing admission for fresh ones. */
+  void failAll(const folly::exception_wrapper& reason);
   /*
    * Closes admission and discards backlogs. Paused generators may not consume
    * the terminal error, so shutdown must still wait for their owners to leave.

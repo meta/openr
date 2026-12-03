@@ -16,6 +16,26 @@
 
 using namespace openr::messaging;
 
+TEST(ReplicateQueueTest, BoundedReaderOverflowDoesNotAffectOtherReaders) {
+  ReplicateQueue<int> queue;
+  auto bounded = queue.getReader(
+      "bounded",
+      QueueLimits<int>{1, sizeof(int), [](int) { return sizeof(int); }});
+  auto fifo = queue.getReader("fifo");
+  EXPECT_TRUE(queue.push(1));
+  EXPECT_TRUE(queue.push(2));
+  EXPECT_EQ(QueueError::QUEUE_OVERFLOW, bounded.get().error());
+  EXPECT_EQ(0, bounded.size());
+  EXPECT_EQ(1, fifo.get().value());
+  EXPECT_EQ(2, fifo.get().value());
+  auto replacement = queue.getReader(
+      "replacement",
+      QueueLimits<int>{1, sizeof(int), [](int) { return sizeof(int); }});
+  EXPECT_TRUE(queue.push(3));
+  EXPECT_EQ(3, replacement.get().value());
+  EXPECT_EQ(3, fifo.get().value());
+}
+
 TEST(ReplicateQueueTest, Test) {
   const size_t kNumReaders{16};
   const size_t kTotalWrites{4096};

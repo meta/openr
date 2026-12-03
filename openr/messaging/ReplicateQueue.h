@@ -106,6 +106,11 @@ class ReplicateQueue : public ReplicateQueueBase {
       const std::optional<std::string>& readerId,
       StateSuppressionPolicy<ValueType> stateSuppressionPolicy);
 
+  /* Overflow terminates only this reader; other readers keep receiving. */
+  RQueue<ValueType> getReader(
+      const std::optional<std::string>& readerId,
+      QueueLimits<ValueType> limits);
+
   /**
    * Number of replicated streams/readers
    */

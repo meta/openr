@@ -367,6 +367,105 @@ CO_TEST_P(OpenrCtrlFibStreamFixture, SnapshotThenBothFibStreamsDeliverUpdates) {
   }
 }
 
+class OpenrCtrlBoundedFibStreamFixture : public OpenrCtrlFixture {
+ protected:
+  void
+  customizeConfig(thrift::OpenrConfig& config) override {
+    config.enable_ctrl_thrift_server_limits() = true;
+    config.enable_openr_queue_coalescing() = true;
+  }
+};
+
+CO_TEST_F(
+    OpenrCtrlBoundedFibStreamFixture, StalledHandlerFailsStreamsAndRecovers) {
+  auto& client = getOpenrCtrlClient();
+  auto normal = co_await client.co_subscribeAndGetFib();
+  auto detail = co_await client.co_subscribeAndGetFibDetail();
+  auto normalGen = std::move(normal.stream).toAsyncGenerator();
+  auto detailGen = std::move(detail.stream).toAsyncGenerator();
+
+  auto withStalledHandler = [&](auto produce) -> folly::coro::Task<void> {
+    folly::Baton<> stalled, resume, finished;
+    ctrlEvb_.getEvb()->runInEventBaseThread([&]() {
+      stalled.post();
+      resume.wait();
+      finished.post();
+    });
+    stalled.wait();
+    SCOPE_EXIT {
+      resume.post();
+      finished.wait();
+    };
+    co_await produce();
+  };
+  co_await withStalledHandler([&]() -> folly::coro::Task<void> {
+    for (int32_t label : {40, 41, 42}) {
+      DecisionRouteUpdate update;
+      update.mplsRoutesToDelete.insert(label);
+      fibRouteUpdatesQueue_.push(std::move(update));
+    }
+    co_return;
+  });
+  for (int32_t label : {40, 41, 42}) {
+    auto delta = co_await folly::coro::timeout(
+        normalGen.next(), kKvStorePublicationTimeout);
+    auto detailedDelta = co_await folly::coro::timeout(
+        detailGen.next(), kKvStorePublicationTimeout);
+    CO_ASSERT_TRUE(delta.has_value());
+    CO_ASSERT_TRUE(detailedDelta.has_value());
+    EXPECT_EQ(std::vector<int32_t>{label}, *delta->mplsRoutesToDelete());
+    EXPECT_EQ(
+        std::vector<int32_t>{label}, *detailedDelta->mplsRoutesToDelete());
+  }
+  co_await withStalledHandler([&]() -> folly::coro::Task<void> {
+    for (size_t i = 0; i < Constants::kFibStreamQueueMaxMessages + 2; ++i) {
+      DecisionRouteUpdate update;
+      update.mplsRoutesToDelete.insert(42);
+      EXPECT_TRUE(fibRouteUpdatesQueue_.push(std::move(update)));
+    }
+    for (const auto& stats : fibRouteUpdatesQueue_.getReplicationStats()) {
+      if (stats.queueId == "openrCtrl") {
+        EXPECT_EQ(0, stats.size);
+      }
+    }
+    CO_ASSERT_THROW(
+        co_await folly::coro::timeout(
+            client.co_subscribeAndGetFib(), kKvStorePublicationTimeout),
+        apache::thrift::TApplicationException);
+    CO_ASSERT_THROW(
+        co_await folly::coro::timeout(
+            client.co_subscribeAndGetFibDetail(), kKvStorePublicationTimeout),
+        apache::thrift::TApplicationException);
+  });
+
+  auto normalError = co_await folly::coro::co_awaitTry(
+      folly::coro::timeout(normalGen.next(), kKvStorePublicationTimeout));
+  auto detailError = co_await folly::coro::co_awaitTry(
+      folly::coro::timeout(detailGen.next(), kKvStorePublicationTimeout));
+  CO_ASSERT_TRUE(normalError.hasException());
+  CO_ASSERT_TRUE(detailError.hasException());
+  EXPECT_NE(
+      std::string::npos,
+      normalError.exception().what().find(
+          "FIB control-handler backlog exceeded"));
+  EXPECT_NE(
+      std::string::npos,
+      detailError.exception().what().find(
+          "FIB control-handler backlog exceeded"));
+
+  auto recovered = co_await client.co_subscribeAndGetFib();
+  auto recoveredGen = std::move(recovered.stream).toAsyncGenerator();
+  for (int32_t label : {43, 44, 45}) {
+    DecisionRouteUpdate update;
+    update.mplsRoutesToDelete.insert(label);
+    fibRouteUpdatesQueue_.push(std::move(update));
+    auto delta = co_await folly::coro::timeout(
+        recoveredGen.next(), kKvStorePublicationTimeout);
+    CO_ASSERT_TRUE(delta.has_value());
+    EXPECT_EQ(std::vector<int32_t>{label}, *delta->mplsRoutesToDelete());
+  }
+}
+
 CO_TEST_F(OpenrCtrlFixture, GetMyNodeName) {
   std::string res;
   getOpenrCtrlClient().sync_getMyNodeName(res);

@@ -9,18 +9,61 @@
 #include <folly/IPAddress.h>
 #include <folly/logging/xlog.h>
 #include <thrift/lib/cpp2/async/RocketClientChannel.h>
+#include <thrift/lib/cpp2/protocol/CompactProtocol.h>
 
 #include <openr/common/Constants.h>
 #include <openr/common/LsdbUtil.h>
 #include <openr/common/NetworkUtil.h>
 #include <openr/common/OpenrProfiler.h>
 #include <openr/fib/Fib.h>
+#include <openr/if/gen-cpp2/Network_types_custom_protocol.h>
+#include <openr/if/gen-cpp2/Types_types_custom_protocol.h>
 
 namespace fb303 = facebook::fb303;
 
 namespace openr {
 
 namespace { // anonymous for local function definitions
+
+/*
+ * Charge container storage plus variable Thrift payloads without allocating
+ * converted route deltas on the route-programming thread. This is an estimate
+ * of retained memory, rather than the subscriber queue's serialized-byte size.
+ */
+size_t
+estimateFibUpdateBytes(const DecisionRouteUpdate& update) {
+  size_t bytes = sizeof(update) +
+      update.unicastRoutesToUpdate.getAllocatedMemorySize() +
+      update.unicastRoutesToDelete.getAllocatedMemorySize() +
+      update.mplsRoutesToUpdate.getAllocatedMemorySize() +
+      update.mplsRoutesToDelete.getAllocatedMemorySize();
+  apache::thrift::CompactProtocolWriter writer;
+  auto chargeNexthops = [&](const RibEntry& route) {
+    bytes += route.nexthops.getAllocatedMemorySize();
+    for (const auto& nexthop : route.nexthops) {
+      bytes += nexthop.serializedSizeZC(&writer);
+    }
+  };
+  for (const auto& [_, route] : update.unicastRoutesToUpdate) {
+    chargeNexthops(route);
+    bytes += route.bestPrefixEntry.serializedSizeZC(&writer) +
+        route.bestArea.capacity();
+    if (route.counterID) {
+      bytes += route.counterID->capacity();
+    }
+  }
+  for (const auto& [_, route] : update.mplsRoutesToUpdate) {
+    chargeNexthops(route);
+  }
+  if (update.perfEvents) {
+    bytes +=
+        update.perfEvents->events()->capacity() * sizeof(thrift::PerfEvent);
+    for (const auto& event : *update.perfEvents->events()) {
+      bytes += event.nodeName()->capacity() + event.eventDescr()->capacity();
+    }
+  }
+  return bytes;
+}
 
 void
 logFibUpdateError(thrift::PlatformFibUpdateError const& error) {
@@ -49,7 +92,6 @@ Fib::Fib(
       thriftPort_(*config->getConfig().fib_port()),
       dryrun_(config->isDryrun()),
       enableClearFibState_(*config->getConfig().enable_clear_fib_state()),
-      enableQueueCoalescing_(config->isQueueCoalescingEnabled()),
       routeDeleteDelay_(*config->getConfig().route_delete_delay_ms()),
       retryRoutesExpBackoff_(
           Constants::kFibInitialBackoff, Constants::kFibMaxBackoff, false),
@@ -346,25 +388,18 @@ Fib::getMplsRoutesFiltered(std::vector<int32_t> labels) {
 messaging::RQueue<DecisionRouteUpdate>
 Fib::getFibUpdatesReader() {
   /*
-   * This reader feeds the OpenrCtrl Fib snoop streams (fibPublishers_ /
-   * fibDetailSubscribers_). A slow snoop client would otherwise grow this
-   * reader's backlog without bound, so coalesce at push time.
-   *
-   * The reader id surfaces in getReplicationStats(), so this reader's
-   * messaging.rw_queue.* counters are attributable by name (T98477650).
-   *
-   * NOTE: this uses coalesceIncrementalRouteUpdates, NOT the
-   * coalesceDecisionRouteUpdates used for the PrefixManager reader. Snoop
-   * clients receive toThrift() output, which drops `type`, so they cannot tell
-   * a full-sync from a delta and an incremental must never be folded into a
-   * pending full-sync. Bounds this reader at two elements in practice.
-   *
-   * Gated by the enable_openr_queue_coalescing config knob (off by default) so
-   * the behavior can be rolled out and rolled back per-scope.
+   * FIB snoop clients observe individual route-programming updates, including
+   * transient withdrawals. Coalescing would hide those transitions.
    */
+  return fibRouteUpdatesQueue_.getReader("openrCtrl");
+}
+
+messaging::RQueue<DecisionRouteUpdate>
+Fib::getFibUpdatesReader(size_t maxBytes, size_t maxMessages) {
   return fibRouteUpdatesQueue_.getReader(
       "openrCtrl",
-      enableQueueCoalescing_ ? coalesceIncrementalRouteUpdates : nullptr);
+      messaging::QueueLimits<DecisionRouteUpdate>{
+          maxMessages, maxBytes, estimateFibUpdateBytes});
 }
 
 void

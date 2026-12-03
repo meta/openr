@@ -107,6 +107,8 @@ class Fib final : public OpenrEventBase {
    * API to get reader for fibUpdatesQueue
    */
   messaging::RQueue<DecisionRouteUpdate> getFibUpdatesReader();
+  messaging::RQueue<DecisionRouteUpdate> getFibUpdatesReader(
+      size_t maxBytes, size_t maxMessages);
 
   inline bool
   getUnicastRoutesCleared() {
@@ -344,12 +346,6 @@ class Fib final : public OpenrEventBase {
    */
   const bool enableClearFibState_{false};
   bool isUnicastRoutesCleared_{false};
-
-  /*
-   * Config knob - coalesce the snoop reader's backlog at push time. Read in
-   * getFibUpdatesReader, which runs once at OpenrCtrlHandler construction.
-   */
-  const bool enableQueueCoalescing_{false};
 
   /*
    * Config knob - Minimum delay (in milliseconds) to be incurred before

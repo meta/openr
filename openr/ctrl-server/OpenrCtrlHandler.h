@@ -711,6 +711,13 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   }
 
  private:
+  messaging::RQueue<DecisionRouteUpdate> makeFibUpdatesReader() const;
+  /*
+   * Returns true after overflow installs a fresh reader. The write lock keeps
+   * admission out while existing streams fail and the reader is replaced;
+   * recovery stops if shutdown has begun or the producer queue is closed.
+   */
+  bool recoverFibUpdatesReader(messaging::QueueError queueError);
   std::shared_ptr<FibStreamQueue> admitFibStream(FibStreamType type);
   FibStreamQueue::CloseConnection getFibConnectionCloser();
   /*
@@ -844,6 +851,13 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
 
   std::shared_ptr<FibStreamRegistry> fibStreams_{
       std::make_shared<FibStreamRegistry>()};
+  /*
+   * Serializes subscription admission with replacement of an overflowed
+   * reader. The producer changes the reader's terminal state at enqueue time;
+   * admission checks that state while holding this lock.
+   */
+  folly::Synchronized<std::optional<messaging::RQueue<DecisionRouteUpdate>>>
+      fibUpdatesReader_;
   const FibStreamLimits fibStreamLimits_{
       Constants::kFibStreamMaxSubscribers,
       Constants::kFibStreamQueueMaxBytes,

@@ -260,6 +260,44 @@ checkEqualDecisionRouteUpdate(
   return lhs.type == rhs.type;
 }
 
+TEST(FibTest, SnoopReaderPreservesUpdatesWithQueueCoalescingEnabled) {
+  auto tConfig =
+      getBasicOpenrConfig("node-1", {}, /*enableV4=*/true, /*dryrun=*/true);
+  tConfig.enable_openr_queue_coalescing() = true;
+  auto config = std::make_shared<Config>(std::move(tConfig));
+  messaging::ReplicateQueue<DecisionRouteUpdate> decisionUpdates;
+  messaging::ReplicateQueue<DecisionRouteUpdate> fibUpdates;
+  Fib fib(config, decisionUpdates.getReader(), fibUpdates);
+  auto reader = fib.getFibUpdatesReader();
+  std::thread fibThread([&fib]() { fib.run(); });
+  fib.waitUntilRunning();
+
+  const auto prefix = toIPNetwork(prefix1);
+  std::vector<DecisionRouteUpdate> updates(3);
+  updates[0].addRouteToUpdate(RibUnicastEntry(prefix, {path1_2_1}));
+  updates[0].addMplsRouteToUpdate(RibMplsEntry(42, {path1_2_1}));
+  updates[1].unicastRoutesToDelete.insert(prefix);
+  updates[1].mplsRoutesToDelete.insert(42);
+  updates[2].addRouteToUpdate(RibUnicastEntry(prefix, {path1_2_2}));
+  updates[2].addMplsRouteToUpdate(RibMplsEntry(42, {path1_2_2}));
+  for (const auto& update : updates) {
+    fibUpdates.push(update);
+  }
+
+  decisionUpdates.close();
+  fib.stop();
+  fibThread.join();
+
+  ASSERT_EQ(updates.size(), reader.size());
+  for (auto& expected : updates) {
+    auto actual = reader.get();
+    ASSERT_TRUE(actual.hasValue());
+    EXPECT_EQ(expected.toThrift(), actual->toThrift());
+    EXPECT_EQ(expected.toThriftDetail(), actual->toThriftDetail());
+  }
+  EXPECT_EQ(0, reader.size());
+}
+
 class FibTestFixture : public ::testing::Test {
  public:
   explicit FibTestFixture(int32_t routeDeleteDelayMs = 1000)

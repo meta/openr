@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <folly/logging/xlog.h>
 #include <string>
 #include "openr/messaging/Queue.h"
 namespace openr::messaging {
@@ -39,6 +40,12 @@ RQueue<ValueType>::size() {
 }
 
 template <typename ValueType>
+std::optional<QueueError>
+RQueue<ValueType>::getError() const {
+  return queue_->getError();
+}
+
+template <typename ValueType>
 std::string
 RQueue<ValueType>::getReaderId() {
   return queue_->queueId();
@@ -49,6 +56,13 @@ RWQueue<ValueType>::RWQueue() = default;
 
 template <typename ValueType>
 RWQueue<ValueType>::RWQueue(const std::string& queueId) : queueId_(queueId) {}
+
+template <typename ValueType>
+RWQueue<ValueType>::RWQueue(
+    const std::string& queueId, QueueLimits<ValueType> limits)
+    : queueId_(queueId), limits_(std::move(limits)) {
+  XCHECK(limits_->sizeOf);
+}
 
 template <typename ValueType>
 RWQueue<ValueType>::RWQueue(
@@ -71,13 +85,37 @@ RWQueue<ValueType>::~RWQueue() {
 }
 
 template <typename ValueType>
+bool
+RWQueue<ValueType>::checkLimits(size_t bytes) const {
+  if (!limits_ || !pendingReads_.empty()) {
+    return true;
+  }
+  if (queue_.size() >= limits_->maxMessages) {
+    return false;
+  }
+  return queue_.empty() ||
+      (bytes <= limits_->maxBytes && queuedBytes_ <= limits_->maxBytes - bytes);
+}
+
+template <typename ValueType>
 template <typename ValueTypeT>
 bool
 RWQueue<ValueType>::push(ValueTypeT&& val) {
+  /* Destroy an overflow backlog after releasing the queue lock. */
+  std::optional<std::deque<QueuedEntry>> dropped;
+  const auto bytes = limits_ ? limits_->sizeOf(val) : 0;
   std::lock_guard<std::mutex> l(lock_);
 
   // If queue is closed, don't enqueue
   if (closed_) {
+    return false;
+  }
+
+  if (!checkLimits(bytes)) {
+    closed_ = true;
+    closeError_ = QueueError::QUEUE_OVERFLOW;
+    dropped.emplace().swap(queue_);
+    queuedBytes_ = 0;
     return false;
   }
 
@@ -121,7 +159,8 @@ RWQueue<ValueType>::push(ValueTypeT&& val) {
     }
   } else {
     // Add data into the queue
-    queue_.emplace_back(std::forward<ValueTypeT>(val), nowFn_());
+    queue_.emplace_back(std::forward<ValueTypeT>(val), nowFn_(), bytes);
+    queuedBytes_ += bytes;
   }
   ++writes_;
 
@@ -155,7 +194,7 @@ RWQueue<ValueType>::get() {
     ++reads_;
     return std::move(pendingRead.data).value();
   }
-  return folly::makeUnexpected(QueueError::QUEUE_CLOSED);
+  return folly::makeUnexpected(pendingRead.error);
 }
 
 #if FOLLY_HAS_COROUTINES
@@ -182,7 +221,7 @@ RWQueue<ValueType>::getCoro() {
     ++reads_;
     co_return std::move(pendingRead.data).value();
   }
-  co_return folly::makeUnexpected(QueueError::QUEUE_CLOSED);
+  co_return folly::makeUnexpected(pendingRead.error);
 }
 #endif
 
@@ -193,7 +232,7 @@ RWQueue<ValueType>::getAnyImpl(PendingRead& pendingRead) {
 
   // If queue is closed, return immediately
   if (closed_) {
-    return folly::makeUnexpected(QueueError::QUEUE_CLOSED);
+    return folly::makeUnexpected(closeError_);
   }
 
   /*
@@ -213,6 +252,7 @@ RWQueue<ValueType>::getAnyImpl(PendingRead& pendingRead) {
     const auto now = nowFn_();
     auto entry = std::move(queue_.front());
     queue_.pop_front();
+    queuedBytes_ -= entry.bytes;
     recordQueueDwellTime(entry.enqueueTime, now);
     pendingRead.data.emplace(std::move(entry.value));
     return true;
@@ -242,6 +282,7 @@ RWQueue<ValueType>::close() {
       pendingReads_.pop_front();
     }
     queue_.clear();
+    queuedBytes_ = 0;
     if (stateSuppressionQueue_) {
       stateSuppressionQueue_->clear();
     }
@@ -253,6 +294,13 @@ bool
 RWQueue<ValueType>::isClosed() {
   std::lock_guard<std::mutex> l(lock_);
   return closed_;
+}
+
+template <typename ValueType>
+std::optional<QueueError>
+RWQueue<ValueType>::getError() {
+  std::lock_guard<std::mutex> l(lock_);
+  return closed_ ? std::optional{closeError_} : std::nullopt;
 }
 
 template <typename ValueType>

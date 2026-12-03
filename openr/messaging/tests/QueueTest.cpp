@@ -19,6 +19,59 @@
 
 using namespace openr::messaging;
 
+TEST(QueueTest, BoundedFifoPreservesOrderAndReleasesByteBudget) {
+  RWQueue<std::string> queue(
+      "bounded",
+      QueueLimits<std::string>{2, 5, [](const auto& v) { return v.size(); }});
+  EXPECT_TRUE(queue.push("ab"));
+  EXPECT_TRUE(queue.push("cde"));
+  EXPECT_EQ("ab", queue.get().value());
+  EXPECT_TRUE(queue.push("fg"));
+  EXPECT_EQ("cde", queue.get().value());
+  EXPECT_EQ("fg", queue.get().value());
+  EXPECT_FALSE(queue.getError().has_value());
+}
+
+TEST(QueueTest, BoundedFifoOverflowIsTerminalAndDiscardsBacklog) {
+  for (const auto& limits :
+       {QueueLimits<std::string>{2, 5, [](const auto& v) { return v.size(); }},
+        QueueLimits<std::string>{
+            1, 100, [](const auto& v) { return v.size(); }}}) {
+    RWQueue<std::string> queue("bounded", limits);
+    EXPECT_TRUE(queue.push("abc"));
+    EXPECT_FALSE(queue.push("def"));
+    EXPECT_EQ(0, queue.size());
+    EXPECT_EQ(QueueError::QUEUE_OVERFLOW, queue.get().error());
+    EXPECT_FALSE(queue.push("x"));
+    queue.close();
+    EXPECT_EQ(QueueError::QUEUE_OVERFLOW, queue.get().error());
+  }
+}
+
+TEST(QueueTest, OversizedUpdateIsDeliveredToWaitingReader) {
+  auto queue = std::make_shared<RWQueue<std::string>>(
+      "bounded",
+      QueueLimits<std::string>{2, 5, [](const auto& v) { return v.size(); }});
+  folly::EventBase evb;
+  auto& manager = folly::fibers::getFiberManager(evb);
+  manager.addTask([&]() { EXPECT_EQ("abcdef", queue->get().value()); });
+  manager.addTask([&]() { EXPECT_TRUE(queue->push("abcdef")); });
+  evb.loop();
+  EXPECT_EQ(0, queue->size());
+}
+
+TEST(QueueTest, OversizedUpdateFitsAloneButCannotAccumulateBacklog) {
+  RWQueue<std::string> queue(
+      "bounded",
+      QueueLimits<std::string>{2, 5, [](const auto& v) { return v.size(); }});
+  ASSERT_TRUE(queue.push("abcdef"));
+  EXPECT_EQ("abcdef", queue.get().value());
+  ASSERT_TRUE(queue.push("abcdef"));
+  EXPECT_FALSE(queue.push("x"));
+  EXPECT_EQ(QueueError::QUEUE_OVERFLOW, queue.get().error());
+  EXPECT_EQ(0, queue.size());
+}
+
 namespace {
 
 struct StateUpdate {

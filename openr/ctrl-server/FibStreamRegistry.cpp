@@ -99,6 +99,14 @@ FibStreamRegistry::fanOut(
 }
 
 void
+FibStreamRegistry::failAll(const folly::exception_wrapper& reason) {
+  for (const auto& queue : queues()) {
+    queue->close(reason);
+  }
+  updateCounters();
+}
+
+void
 FibStreamRegistry::closeAll() {
   std::vector<std::shared_ptr<FibStreamQueue>> queues;
   {

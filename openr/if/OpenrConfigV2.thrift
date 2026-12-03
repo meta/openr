@@ -771,9 +771,9 @@ struct OpenrConfig {
   /**
    * Enable push-time coalescing (state suppression) on Open/R's inter-module
    * queues, so a slow reader cannot let its backlog -- and thus openr memory --
-   * grow without bound under sustained route churn. This gates both readers of
-   * the Fib-produced fibRouteUpdatesQueue (PrefixManager and the OpenrCtrl
-   * snoop stream), the KvStore request queue, and the LinkMonitor-produced
+   * grow without bound under sustained route churn. This gates the
+   * PrefixManager reader of the Fib-produced fibRouteUpdatesQueue,
+   * the KvStore request queue, and the LinkMonitor-produced
    * prefixUpdatesQueue.
    *
    * Optional (no thrift default) so it is not serialized into every generated
@@ -796,6 +796,9 @@ struct OpenrConfig {
    * socket-write timeout. Applies to both the default-VRF and the
    * non-default-VRF server; never to the KvStore peer server on
    * kvstore_peer_port.
+   * Also bounds FIB stream queues and the FIB-to-control-handler reader.
+   * FIB reader overflow fails affected streams; clients must resubscribe
+   * with a fresh snapshot. FIB deltas are never merged for streaming.
    *
    * Optional (no thrift default) so it is not serialized into every generated
    * openr config; the effective default (false) is applied in

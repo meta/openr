@@ -23,6 +23,28 @@ namespace openr {
 namespace {
 constexpr FibStreamLimits kLimits{2, 100, 2};
 
+CO_TEST(
+    FibStreamRegistryTest, InputOverflowFailsBothTypesAndAllowsResubscription) {
+  auto registry = std::make_shared<FibStreamRegistry>();
+  auto normal = registry->add(1, FibStreamType::NORMAL, kLimits);
+  auto detail = registry->add(2, FibStreamType::DETAIL, kLimits);
+  registry->failAll(
+      folly::make_exception_wrapper<std::runtime_error>("input overflow"));
+  auto normalError = co_await folly::coro::co_awaitTry(normal->pop());
+  auto detailError = co_await folly::coro::co_awaitTry(detail->pop());
+  EXPECT_TRUE(normalError.hasException<std::runtime_error>());
+  EXPECT_TRUE(detailError.hasException<std::runtime_error>());
+  normal.reset();
+  detail.reset();
+  auto fresh = registry->add(3, FibStreamType::NORMAL, kLimits);
+  DecisionRouteUpdate update;
+  update.mplsRoutesToDelete.insert(42);
+  registry->fanOut(update, kLimits);
+  EXPECT_EQ(
+      update.toThrift(),
+      std::get<thrift::RouteDatabaseDelta>(co_await fresh->pop()));
+}
+
 folly::coro::AsyncGenerator<FibStreamUpdate&&>
 stream(std::shared_ptr<FibStreamQueue> queue) {
   while (true) {

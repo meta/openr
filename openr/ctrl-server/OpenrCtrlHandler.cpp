@@ -135,49 +135,54 @@ OpenrCtrlHandler::OpenrCtrlHandler(
 
   // Add fiber task to receive fib streaming
   if (fib_) {
-    auto taskFutureFib = ctrlEvb->addFiberTaskFuture(
-        [q = std::move(fib_->getFibUpdatesReader()), this]() mutable noexcept {
-          XLOG(INFO, "Starting Fib updates processing fiber");
-          while (true) {
-            auto maybeUpdate = q.get(); // perform read
-            XLOG(DBG2, "Received DecisionRouteUpdate from Fib");
-            if (maybeUpdate.hasError()) {
-              XLOG(INFO, "Terminating Fib RouteDatabaseDelta processing fiber");
-              break;
-            }
-
-            if (isKvStoreStreamLimitsEnabled()) {
-              fibStreams_->fanOut(maybeUpdate.value(), fibStreamLimits_);
-              continue;
-            }
-
-            // Publish the update to all active streams
-            fibPublishers_.withWLock([&maybeUpdate](auto& fibPublishers) {
-              if (fibPublishers.size()) {
-                const auto fibUpdate = maybeUpdate.value().toThrift();
-                for (auto& fibPublisher : fibPublishers) {
-                  fibPublisher.second.next(fibUpdate);
-                }
-              }
-            });
-
-            // Publish the detailed update to all active streams
-            fibDetailSubscribers_.withWLock(
-                [&maybeUpdate](auto& fibSubscribers) {
-                  if (fibSubscribers.size()) {
-                    const auto fibUpdateDetail =
-                        maybeUpdate.value().toThriftDetail();
-                    for (auto& fibSubscriber : fibSubscribers) {
-                      fibSubscriber.second.total_messages++;
-                      fibSubscriber.second.last_message_time =
-                          std::chrono::system_clock::now();
-                      fibSubscriber.second.publisher->next(fibUpdateDetail);
-                    }
-                  }
-                });
+    *fibUpdatesReader_.wlock() = makeFibUpdatesReader();
+    auto taskFutureFib = ctrlEvb->addFiberTaskFuture([this]() mutable noexcept {
+      XLOG(INFO, "Starting Fib updates processing fiber");
+      while (true) {
+        auto q = fibUpdatesReader_.rlock()->value();
+        auto maybeUpdate = q.get(); // perform read
+        XLOG(DBG2, "Received DecisionRouteUpdate from Fib");
+        const auto inputError = maybeUpdate.hasError()
+            ? std::optional{maybeUpdate.error()}
+            : q.getError();
+        if (inputError) {
+          if (recoverFibUpdatesReader(*inputError)) {
+            continue;
           }
-          XLOG(INFO, "Fib updates processing fiber stopped");
+          XLOG(INFO, "Terminating Fib RouteDatabaseDelta processing fiber");
+          break;
+        }
+
+        if (isKvStoreStreamLimitsEnabled()) {
+          fibStreams_->fanOut(maybeUpdate.value(), fibStreamLimits_);
+          continue;
+        }
+
+        // Publish the update to all active streams
+        fibPublishers_.withWLock([&maybeUpdate](auto& fibPublishers) {
+          if (fibPublishers.size()) {
+            const auto fibUpdate = maybeUpdate.value().toThrift();
+            for (auto& fibPublisher : fibPublishers) {
+              fibPublisher.second.next(fibUpdate);
+            }
+          }
         });
+
+        // Publish the detailed update to all active streams
+        fibDetailSubscribers_.withWLock([&maybeUpdate](auto& fibSubscribers) {
+          if (fibSubscribers.size()) {
+            const auto fibUpdateDetail = maybeUpdate.value().toThriftDetail();
+            for (auto& fibSubscriber : fibSubscribers) {
+              fibSubscriber.second.total_messages++;
+              fibSubscriber.second.last_message_time =
+                  std::chrono::system_clock::now();
+              fibSubscriber.second.publisher->next(fibUpdateDetail);
+            }
+          }
+        });
+      }
+      XLOG(INFO, "Fib updates processing fiber stopped");
+    });
 
     workers_.push_back(std::move(taskFutureFib));
   }
@@ -191,6 +196,38 @@ OpenrCtrlHandler::OpenrCtrlHandler(
     kvStoreStreamStatsTimer_->scheduleTimeout(
         Constants::kKvStoreStreamStatsInterval);
   }
+}
+
+messaging::RQueue<DecisionRouteUpdate>
+OpenrCtrlHandler::makeFibUpdatesReader() const {
+  return isKvStoreStreamLimitsEnabled()
+      ? fib_->getFibUpdatesReader(
+            Constants::kFibStreamQueueMaxBytes,
+            Constants::kFibStreamQueueMaxMessages)
+      : fib_->getFibUpdatesReader();
+}
+
+bool
+OpenrCtrlHandler::recoverFibUpdatesReader(messaging::QueueError queueError) {
+  if (queueError != messaging::QueueError::QUEUE_OVERFLOW) {
+    return false;
+  }
+  auto reader = fibUpdatesReader_.wlock();
+  if (stopping_) {
+    return false;
+  }
+  fibStreams_->failAll(
+      folly::make_exception_wrapper<std::runtime_error>(
+          "FIB control-handler backlog exceeded; fetch a new snapshot and resubscribe"));
+  try {
+    *reader = makeFibUpdatesReader();
+  } catch (const std::runtime_error& error) {
+    XLOGF(DBG1, "FIB updates queue closed during recovery: {}", error.what());
+    return false;
+  }
+  fb303::fbData->addStatValue(
+      "subscribers.fib.input_overflows", 1, fb303::COUNT);
+  return true;
 }
 
 OpenrCtrlHandler::~OpenrCtrlHandler() {
@@ -1628,6 +1665,11 @@ OpenrCtrlHandler::streamKvStore(KvStoreStreamHandle handle) {
 apache::thrift::ServerStream<thrift::RouteDatabaseDelta>
 OpenrCtrlHandler::subscribeFib() {
   if (isKvStoreStreamLimitsEnabled()) {
+    auto reader = fibUpdatesReader_.rlock();
+    if (stopping_ || !reader->has_value() || reader->value().getError()) {
+      throw std::runtime_error(
+          "FIB update stream unavailable; retry with a new snapshot");
+    }
     return apache::thrift::ServerStream<thrift::RouteDatabaseDelta>(
         streamFib<thrift::RouteDatabaseDelta>(
             admitFibStream(FibStreamType::NORMAL)));
@@ -1682,6 +1724,11 @@ OpenrCtrlHandler::semifuture_subscribeAndGetFib() {
 apache::thrift::ServerStream<thrift::RouteDatabaseDeltaDetail>
 OpenrCtrlHandler::subscribeFibDetail() {
   if (isKvStoreStreamLimitsEnabled()) {
+    auto reader = fibUpdatesReader_.rlock();
+    if (stopping_ || !reader->has_value() || reader->value().getError()) {
+      throw std::runtime_error(
+          "FIB update stream unavailable; retry with a new snapshot");
+    }
     return apache::thrift::ServerStream<thrift::RouteDatabaseDeltaDetail>(
         streamFib<thrift::RouteDatabaseDeltaDetail>(
             admitFibStream(FibStreamType::DETAIL)));
