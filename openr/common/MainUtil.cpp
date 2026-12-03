@@ -7,6 +7,8 @@
 
 #include "openr/common/MainUtil.h"
 
+#include <algorithm>
+
 #include <wangle/acceptor/Acceptor.h>
 
 namespace openr {
@@ -185,18 +187,30 @@ dropThriftServerConnections(apache::thrift::ThriftServer& server) {
 }
 
 void
-endKvStoreStreams(
+endCtrlStreams(
     OpenrCtrlHandler& handler,
     const std::vector<apache::thrift::ThriftServer*>& servers) {
+  /*
+   * Both registries share one grace period. A paused stream may need connection
+   * teardown even though closeAll() already discarded its application backlog.
+   */
+  const auto deadline = std::chrono::steady_clock::now() +
+      Constants::kKvStoreStreamShutdownGracePeriod;
   if (handler.waitForKvStoreStreamsToEnd(
-          Constants::kKvStoreStreamShutdownGracePeriod)) {
+          Constants::kKvStoreStreamShutdownGracePeriod) &&
+      handler.waitForFibStreamsToEnd(
+          std::max(
+              std::chrono::milliseconds(0),
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  deadline - std::chrono::steady_clock::now())))) {
     return;
   }
   XLOGF(
       WARNING,
-      "[Exit] {} KvStore stream(s) still open {}ms after stop(): closing the "
+      "[Exit] {} KvStore and {} FIB stream(s) still open {}ms after stop(): closing the "
       "OpenrCtrl connections",
       handler.getNumOpenKvStoreStreams(),
+      handler.getNumOpenFibStreams(),
       Constants::kKvStoreStreamShutdownGracePeriod.count());
   for (auto* server : servers) {
     dropThriftServerConnections(*server);

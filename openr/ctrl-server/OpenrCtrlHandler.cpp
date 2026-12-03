@@ -15,6 +15,7 @@ namespace fs = std::filesystem;
 #include <folly/ExceptionString.h>
 #include <folly/logging/xlog.h>
 #include <thrift/lib/cpp2/TrustedServerException.h>
+#include <thrift/lib/cpp2/server/IOWorkerContext.h>
 
 #include <openr/common/Constants.h>
 #include <openr/common/LsdbUtil.h>
@@ -32,6 +33,7 @@ namespace {
 constexpr auto kKvStoreNotInitializedError = "KvStore is not initialized";
 // At most one admission-reject warning per interval.
 constexpr int64_t kKvStoreStreamRejectLogIntervalMs{10'000};
+constexpr int64_t kFibStreamRejectLogIntervalMs{10'000};
 
 // KvStore stream subscriptions after stop() fail with this error.
 constexpr std::string_view kKvStoreStreamStoppedError{"publisher terminated"};
@@ -144,6 +146,11 @@ OpenrCtrlHandler::OpenrCtrlHandler(
               break;
             }
 
+            if (isKvStoreStreamLimitsEnabled()) {
+              fibStreams_->fanOut(maybeUpdate.value(), fibStreamLimits_);
+              continue;
+            }
+
             // Publish the update to all active streams
             fibPublishers_.withWLock([&maybeUpdate](auto& fibPublishers) {
               if (fibPublishers.size()) {
@@ -211,6 +218,7 @@ OpenrCtrlHandler::stop() {
     kvStoreStreams_->closeAll(
         folly::make_exception_wrapper<std::runtime_error>(
             "publisher terminated"));
+    fibStreams_->closeAll();
   }
   closeFibPublishers();
   closeFibDetailSubscribers();
@@ -221,6 +229,12 @@ OpenrCtrlHandler::waitForKvStoreStreamsToEnd(
     std::chrono::milliseconds timeout) {
   return !isKvStoreStreamLimitsEnabled() ||
       kvStoreStreams_->waitForStreamsToEnd(timeout);
+}
+
+bool
+OpenrCtrlHandler::waitForFibStreamsToEnd(std::chrono::milliseconds timeout) {
+  return !isKvStoreStreamLimitsEnabled() ||
+      fibStreams_->waitForStreamsToEnd(timeout);
 }
 
 void
@@ -1241,26 +1255,30 @@ OpenrCtrlHandler::semifuture_getSubscriberInfo(int64_t type) {
         }
       });
     } else if (type == 1) {
-      fibDetailSubscribers_.withWLock([&](auto& fibDetailSubscribers_) {
-        for (auto& [id, publisher] : fibDetailSubscribers_) {
-          thrift::StreamSubscriberInfo subscriber;
-          subscriber.subscriber_id() = id;
+      if (isKvStoreStreamLimitsEnabled()) {
+        subscribers = fibStreams_->getSubscriberInfo();
+      } else {
+        fibDetailSubscribers_.withWLock([&](auto& fibDetailSubscribers_) {
+          for (auto& [id, publisher] : fibDetailSubscribers_) {
+            thrift::StreamSubscriberInfo subscriber;
+            subscriber.subscriber_id() = id;
 
-          auto currentTime = std::chrono::steady_clock::now();
-          auto duration_time =
-              std::chrono::duration_cast<std::chrono::milliseconds>(
-                  currentTime - publisher.upSince);
-          subscriber.uptime() = duration_time.count();
-          subscriber.last_msg_sent_time() =
-              std::chrono::time_point_cast<std::chrono::milliseconds>(
-                  publisher.last_message_time)
-                  .time_since_epoch()
-                  .count();
-          subscriber.total_streamed_msgs() = publisher.total_messages;
+            auto currentTime = std::chrono::steady_clock::now();
+            auto duration_time =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    currentTime - publisher.upSince);
+            subscriber.uptime() = duration_time.count();
+            subscriber.last_msg_sent_time() =
+                std::chrono::time_point_cast<std::chrono::milliseconds>(
+                    publisher.last_message_time)
+                    .time_since_epoch()
+                    .count();
+            subscriber.total_streamed_msgs() = publisher.total_messages;
 
-          subscribers.emplace_back(subscriber);
-        }
-      });
+            subscribers.emplace_back(subscriber);
+          }
+        });
+      }
     } else {
       XLOG(INFO, "Invalid type input. Specify type as KVstore or FIB");
     }
@@ -1504,9 +1522,74 @@ void
 OpenrCtrlHandler::onKvStoreStreamStatsTimeout() {
   kvStoreStreams_->evaluateSlowClients(
       kvStoreStreamLimits_.copy(), std::chrono::steady_clock::now());
+  fibStreams_->closeExpiredConnections(
+      std::chrono::steady_clock::now(), Constants::kFibStreamCloseGracePeriod);
   if (!stopping_) {
     kvStoreStreamStatsTimer_->scheduleTimeout(
         Constants::kKvStoreStreamStatsInterval);
+  }
+}
+
+void
+OpenrCtrlHandler::closeExpiredFibConnectionsForTest(
+    std::chrono::steady_clock::time_point now) {
+  fibStreams_->closeExpiredConnections(
+      now, Constants::kFibStreamCloseGracePeriod);
+}
+
+FibStreamQueue::CloseConnection
+OpenrCtrlHandler::getFibConnectionCloser() {
+  const auto* request = getRequestContext();
+  const auto* connection = request ? request->getConnectionContext() : nullptr;
+  if (!connection || !connection->getTransport() ||
+      !connection->getWorkerContext()) {
+    return {};
+  }
+  const auto* transport = connection->getTransport();
+  auto* evb = connection->getWorkerContext()->getWorkerEventBase();
+  const auto closed = connection->getCancellationToken();
+  return [transport, evb, closed](std::weak_ptr<FibStreamQueue> queue) {
+    if (closed.isCancellationRequested()) {
+      return;
+    }
+    evb->runInEventBaseThread([transport, closed, queue = std::move(queue)]() {
+      /*
+       * Connection cancellation and transport destruction run on this IO
+       * thread. Check the token before dereferencing the borrowed transport.
+       * A destroyed stream needs no connection teardown.
+       */
+      if (auto owner = queue.lock();
+          owner && owner->isClosed() && !closed.isCancellationRequested()) {
+        const_cast<folly::AsyncTransport*>(transport)->closeNow();
+      }
+    });
+  };
+}
+
+std::shared_ptr<FibStreamQueue>
+OpenrCtrlHandler::admitFibStream(FibStreamType type) {
+  const auto clientToken = publisherToken_++;
+  try {
+    XLOGF(
+        INFO,
+        "Fib {} stream-{} started.",
+        type == FibStreamType::NORMAL ? "snoop" : "detail snoop",
+        clientToken);
+    return fibStreams_->add(
+        clientToken, type, fibStreamLimits_, getFibConnectionCloser());
+  } catch (const apache::thrift::TrustedServerException& error) {
+    fb303::fbData->addStatValue(
+        "subscribers.fib.subscribe_rejects", 1, fb303::COUNT);
+    XLOGF_EVERY_MS(
+        WARNING,
+        kFibStreamRejectLogIntervalMs,
+        "FIB {} stream-{} rejected for {}: {} (limit {})",
+        type == FibStreamType::NORMAL ? "normal" : "detail",
+        clientToken,
+        describeRequestClient(getRequestContext()),
+        error.what(),
+        fibStreamLimits_.maxSubscribers);
+    throw;
   }
 }
 
@@ -1544,6 +1627,11 @@ OpenrCtrlHandler::streamKvStore(KvStoreStreamHandle handle) {
 
 apache::thrift::ServerStream<thrift::RouteDatabaseDelta>
 OpenrCtrlHandler::subscribeFib() {
+  if (isKvStoreStreamLimitsEnabled()) {
+    return apache::thrift::ServerStream<thrift::RouteDatabaseDelta>(
+        streamFib<thrift::RouteDatabaseDelta>(
+            admitFibStream(FibStreamType::NORMAL)));
+  }
   // Get new client-ID (monotonically increasing)
   auto clientToken = publisherToken_++;
 
@@ -1593,6 +1681,11 @@ OpenrCtrlHandler::semifuture_subscribeAndGetFib() {
 
 apache::thrift::ServerStream<thrift::RouteDatabaseDeltaDetail>
 OpenrCtrlHandler::subscribeFibDetail() {
+  if (isKvStoreStreamLimitsEnabled()) {
+    return apache::thrift::ServerStream<thrift::RouteDatabaseDeltaDetail>(
+        streamFib<thrift::RouteDatabaseDeltaDetail>(
+            admitFibStream(FibStreamType::DETAIL)));
+  }
   // Get new client-ID (monotonically increasing)
   auto clientToken = publisherToken_++;
 

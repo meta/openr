@@ -132,12 +132,12 @@ void dropThriftServerConnections(apache::thrift::ThriftServer& server);
 
 /*
  * Call after `handler.stop()` and before the OpenrCtrl `servers` stop. Waits
- * Constants::kKvStoreStreamShutdownGracePeriod for the KvStore streams to end.
- * Then, if a stream is still open, closes the connections of `servers`:
+ * Constants::kKvStoreStreamShutdownGracePeriod for the KvStore and FIB streams
+ * to end. Then, if a stream is still open, closes the connections of `servers`:
  * Thrift does not pull a stream it paused again, and the open connection would
  * keep ThriftServer::stop() waiting past workers_join_timeout.
  */
-void endKvStoreStreams(
+void endCtrlStreams(
     OpenrCtrlHandler& handler,
     const std::vector<apache::thrift::ThriftServer*>& servers);
 

@@ -424,6 +424,17 @@ class Constants {
   static constexpr size_t kKvStoreStreamSendQuotaBytes{2 * 1024 * 1024};
 
   /*
+   * FIB limits, applied with enable_ctrl_thrift_server_limits. Normal and
+   * detailed streams share admission, including closed streams still paused
+   * by Thrift. Byte budgets count serialized payloads, excluding queue-entry
+   * overhead; the message cap bounds that overhead separately.
+   */
+  static constexpr size_t kFibStreamMaxSubscribers{16};
+  static constexpr size_t kFibStreamQueueMaxBytes{32 * 1024 * 1024};
+  static constexpr size_t kFibStreamQueueMaxMessages{1024};
+  static constexpr std::chrono::seconds kFibStreamCloseGracePeriod{5};
+
+  /*
    * KvStore stream admission, applied with enable_ctrl_thrift_server_limits.
    * Open/R checks both limits before it registers a subscriber, and
    * rejects a subscription above either limit with a Thrift LOADSHEDDING

@@ -17,6 +17,7 @@
 #include <openr/common/Types.h>
 #include <openr/config-store/PersistentStore.h>
 #include <openr/config/Config.h>
+#include <openr/ctrl-server/FibStreamRegistry.h>
 #include <openr/ctrl-server/KvStoreStreamRegistry.h>
 #include <openr/decision/Decision.h>
 #include <openr/dispatcher/Dispatcher.h>
@@ -88,9 +89,10 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    * After stop(), waits up to `timeout` for the KvStore queue streams to end.
    * False when a stream is still open: Thrift does not pull a stream it paused
    * (send quota, no client credit) again, so only closing its connection ends
-   * it (endKvStoreStreams() in MainUtil).
+   * it (endCtrlStreams() in MainUtil).
    */
   bool waitForKvStoreStreamsToEnd(std::chrono::milliseconds timeout);
+  bool waitForFibStreamsToEnd(std::chrono::milliseconds timeout);
 
   /*
    *
@@ -641,6 +643,14 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     return kvStoreStreams_->openStreams();
   }
 
+  size_t
+  getNumOpenFibStreams() const {
+    return fibStreams_->openStreams();
+  }
+
+  void closeExpiredFibConnectionsForTest(
+      std::chrono::steady_clock::time_point now);
+
   // Thread-safe; applies to later subscriptions and publications.
   inline void
   setKvStoreStreamLimitsForTest(KvStoreStreamLimits limits) {
@@ -678,12 +688,16 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
 
   inline size_t
   getNumFibPublishers() {
-    return fibPublishers_.wlock()->size();
+    return isKvStoreStreamLimitsEnabled()
+        ? fibStreams_->subscribers(FibStreamType::NORMAL)
+        : fibPublishers_.wlock()->size();
   }
 
   inline size_t
   getNumFibDetailSubscribers() {
-    return fibDetailSubscribers_.wlock()->size();
+    return isKvStoreStreamLimitsEnabled()
+        ? fibStreams_->subscribers(FibStreamType::DETAIL)
+        : fibDetailSubscribers_.wlock()->size();
   }
 
   /*
@@ -697,6 +711,8 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   }
 
  private:
+  std::shared_ptr<FibStreamQueue> admitFibStream(FibStreamType type);
+  FibStreamQueue::CloseConnection getFibConnectionCloser();
   /*
    * returns the single area name configured for this node or throws if not
    * eaxclty 1 area is configured
@@ -759,6 +775,18 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    */
   static folly::coro::AsyncGenerator<thrift::Publication&&> streamKvStore(
       KvStoreStreamHandle handle);
+  /*
+   * Thrift pulls only while the client has credit and socket writes stay below
+   * its send quota. The frame owns the queue even before the first pull, so
+   * cancellation also cleans up a stream that never started.
+   */
+  template <typename Delta>
+  static folly::coro::AsyncGenerator<Delta&&>
+  streamFib(std::shared_ptr<FibStreamQueue> queue) {
+    while (true) {
+      co_yield std::get<Delta>(co_await queue->pop());
+    }
+  }
   void authorizeConnection();
   void closeKvStorePublishers();
   void closeFibPublishers();
@@ -813,6 +841,13 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    * and cancelled (stop()) only on the event base.
    */
   std::unique_ptr<folly::AsyncTimeout> kvStoreStreamStatsTimer_;
+
+  std::shared_ptr<FibStreamRegistry> fibStreams_{
+      std::make_shared<FibStreamRegistry>()};
+  const FibStreamLimits fibStreamLimits_{
+      Constants::kFibStreamMaxSubscribers,
+      Constants::kFibStreamQueueMaxBytes,
+      Constants::kFibStreamQueueMaxMessages};
 
   // Active Fib streaming publishers
   folly::Synchronized<folly::F14FastMap<

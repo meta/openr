@@ -12,6 +12,7 @@
 #include <folly/coro/GtestHelpers.h>
 #include <folly/init/Init.h>
 #include <gtest/gtest.h>
+#include <thrift/lib/cpp2/TrustedServerException.h>
 
 #include <fb303/ServiceData.h>
 
@@ -59,7 +60,7 @@ TEST(FibStreamRegistryTest, OverflowedQueueKeepsSlotUntilConsumerLeaves) {
       kLimits));
   EXPECT_THROW(
       registry->add(2, FibStreamType::DETAIL, FibStreamLimits{1, 100, 2}),
-      std::runtime_error);
+      apache::thrift::TrustedServerException);
   queue.reset();
   EXPECT_NO_THROW(
       registry->add(3, FibStreamType::DETAIL, FibStreamLimits{1, 100, 2}));
@@ -87,7 +88,8 @@ TEST(FibStreamRegistryTest, ClosedStreamsDisconnectAfterGraceAndKeepAdmission) {
   EXPECT_EQ(1, disconnects);
   EXPECT_EQ(2, registry->openStreams());
   EXPECT_THROW(
-      registry->add(3, FibStreamType::NORMAL, limits), std::runtime_error);
+      registry->add(3, FibStreamType::NORMAL, limits),
+      apache::thrift::TrustedServerException);
   closed.reset();
   EXPECT_NO_THROW(registry->add(3, FibStreamType::NORMAL, limits));
 }

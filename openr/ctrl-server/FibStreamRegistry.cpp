@@ -9,6 +9,7 @@
 
 #include <stdexcept>
 
+#include <thrift/lib/cpp2/TrustedServerException.h>
 #include <thrift/lib/cpp2/protocol/CompactProtocol.h>
 
 #include <fb303/ServiceData.h>
@@ -47,7 +48,8 @@ FibStreamRegistry::add(
       throw std::runtime_error("publisher terminated");
     }
     if (state->queues.size() >= limits.maxSubscribers) {
-      throw std::runtime_error("FIB stream subscriber limit reached");
+      throw apache::thrift::TrustedServerException::appOverloadError(
+          "FIB stream subscriber limit reached");
     }
     if (!state->queues.emplace(id, queue).second) {
       throw std::logic_error("duplicate FIB stream subscriber ID");

@@ -15,11 +15,13 @@
 #include <folly/coro/CurrentExecutor.h>
 #include <folly/coro/FutureUtil.h>
 #include <folly/coro/GtestHelpers.h>
+#include <folly/coro/Sleep.h>
 #include <folly/coro/Timeout.h>
 #include <folly/init/Init.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/io/async/ScopedEventBaseThread.h>
 #include <folly/synchronization/Baton.h>
+#include <thrift/lib/cpp/transport/TTransportException.h>
 #include <thrift/lib/cpp2/TrustedServerException.h>
 #include <thrift/lib/cpp2/async/RocketClientChannel.h>
 #include <thrift/lib/cpp2/async/RpcOptions.h>
@@ -328,6 +330,42 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<bool>& info) {
       return info.param ? "Queue" : "Publisher";
     });
+
+class OpenrCtrlFibStreamFixture : public OpenrCtrlFixture,
+                                  public testing::WithParamInterface<bool> {
+ protected:
+  void
+  customizeConfig(thrift::OpenrConfig& config) override {
+    config.enable_ctrl_thrift_server_limits() = GetParam();
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    FibStreamPaths, OpenrCtrlFibStreamFixture, testing::Bool());
+
+CO_TEST_P(OpenrCtrlFibStreamFixture, SnapshotThenBothFibStreamsDeliverUpdates) {
+  auto& client = getOpenrCtrlClient();
+  auto normal = co_await client.co_subscribeAndGetFib();
+  auto detail = co_await client.co_subscribeAndGetFibDetail();
+  EXPECT_EQ(nodeName_, *normal.response.thisNodeName());
+  EXPECT_EQ(nodeName_, *detail.response.thisNodeName());
+  auto normalGen = std::move(normal.stream).toAsyncGenerator();
+  auto detailGen = std::move(detail.stream).toAsyncGenerator();
+  for (int32_t label : {42, 43}) {
+    DecisionRouteUpdate update;
+    update.mplsRoutesToDelete.insert(label);
+    fibRouteUpdatesQueue_.push(std::move(update));
+    auto delta = co_await folly::coro::timeout(
+        normalGen.next(), kKvStorePublicationTimeout);
+    auto detailedDelta = co_await folly::coro::timeout(
+        detailGen.next(), kKvStorePublicationTimeout);
+    CO_ASSERT_TRUE(delta.has_value());
+    CO_ASSERT_TRUE(detailedDelta.has_value());
+    EXPECT_EQ(std::vector<int32_t>{label}, *delta->mplsRoutesToDelete());
+    EXPECT_EQ(
+        std::vector<int32_t>{label}, *detailedDelta->mplsRoutesToDelete());
+  }
+}
 
 CO_TEST_F(OpenrCtrlFixture, GetMyNodeName) {
   std::string res;
@@ -2870,6 +2908,121 @@ class OpenrCtrlStreamLimitsFixture : public OpenrCtrlFixture {
   }
 };
 
+TEST_F(OpenrCtrlStreamLimitsFixture, FibStreamsShareAdmissionLimit) {
+  std::vector<apache::thrift::ServerStream<thrift::RouteDatabaseDelta>> streams;
+  streams.reserve(Constants::kFibStreamMaxSubscribers);
+  for (size_t i = 0; i < Constants::kFibStreamMaxSubscribers; ++i) {
+    streams.push_back(handler_->subscribeFib());
+  }
+  EXPECT_THROW(
+      handler_->subscribeFibDetail(), apache::thrift::TrustedServerException);
+  streams.clear();
+  EXPECT_EQ(0, handler_->getNumFibPublishers());
+  EXPECT_NO_THROW(handler_->subscribeFibDetail());
+}
+
+CO_TEST_F(OpenrCtrlStreamLimitsFixture, FibAdmissionReturnsLoadShedding) {
+  std::vector<apache::thrift::ServerStream<thrift::RouteDatabaseDelta>> streams;
+  streams.reserve(Constants::kFibStreamMaxSubscribers);
+  for (size_t i = 0; i < Constants::kFibStreamMaxSubscribers; ++i) {
+    streams.push_back(handler_->subscribeFib());
+  }
+  const auto rejectsBefore =
+      facebook::fb303::fbData
+          ->getCounterIfExists("subscribers.fib.subscribe_rejects.count")
+          .value_or(0);
+  auto& client = getOpenrCtrlClient();
+  auto normal =
+      co_await folly::coro::co_awaitTry(client.co_subscribeAndGetFib());
+  CO_ASSERT_TRUE(normal.hasException<apache::thrift::TApplicationException>());
+  EXPECT_EQ(
+      apache::thrift::TApplicationException::LOADSHEDDING,
+      normal.exception()
+          .get_exception<apache::thrift::TApplicationException>()
+          ->getType());
+  auto detail =
+      co_await folly::coro::co_awaitTry(client.co_subscribeAndGetFibDetail());
+  CO_ASSERT_TRUE(detail.hasException<apache::thrift::TApplicationException>());
+  EXPECT_EQ(
+      apache::thrift::TApplicationException::LOADSHEDDING,
+      detail.exception()
+          .get_exception<apache::thrift::TApplicationException>()
+          ->getType());
+  EXPECT_EQ(
+      rejectsBefore + 2,
+      facebook::fb303::fbData->getCounter(
+          "subscribers.fib.subscribe_rejects.count"));
+  EXPECT_EQ(
+      Constants::kFibStreamMaxSubscribers, handler_->getNumOpenFibStreams());
+  EXPECT_EQ(nodeName_, co_await client.co_getMyNodeName());
+}
+
+CO_TEST_F(OpenrCtrlStreamLimitsFixture, OverflowedPausedConnectionIsReclaimed) {
+  auto& healthyClient = getOpenrCtrlClient();
+  folly::ScopedEventBaseThread pausedThread;
+  auto* pausedEvb = pausedThread.getEventBase();
+  std::unique_ptr<OpenrCtrlClient> pausedClient;
+  pausedEvb->runInEventBaseThreadAndWait([&]() {
+    pausedClient = std::make_unique<OpenrCtrlClient>(
+        apache::thrift::RocketClientChannel::newChannel(
+            folly::AsyncSocket::newSocket(
+                pausedEvb, thriftServer_->getAddress())));
+  });
+  SCOPE_EXIT {
+    pausedEvb->runInEventBaseThreadAndWait([&]() { pausedClient.reset(); });
+  };
+  apache::thrift::RpcOptions options;
+  options.setChunkBufferSize(1);
+  auto normal = co_await co_withExecutor(
+      folly::getKeepAliveToken(pausedEvb),
+      pausedClient->co_subscribeAndGetFib(options));
+  auto detail = co_await co_withExecutor(
+      folly::getKeepAliveToken(pausedEvb),
+      pausedClient->co_subscribeAndGetFibDetail(options));
+  auto healthy = co_await healthyClient.co_subscribeAndGetFib();
+  auto healthyGen = std::move(healthy.stream).toAsyncGenerator();
+  for (size_t i = 0; i < Constants::kFibStreamQueueMaxMessages + 4; ++i) {
+    DecisionRouteUpdate update;
+    update.mplsRoutesToDelete.insert(42);
+    fibRouteUpdatesQueue_.push(std::move(update));
+    CO_ASSERT_TRUE((co_await folly::coro::timeout(
+                        healthyGen.next(), kKvStorePublicationTimeout))
+                       .has_value());
+  }
+  EXPECT_EQ(1, handler_->getNumFibPublishers());
+  EXPECT_EQ(0, handler_->getNumFibDetailSubscribers());
+  EXPECT_EQ(3, handler_->getNumOpenFibStreams());
+  handler_->closeExpiredFibConnectionsForTest(
+      std::chrono::steady_clock::now() + Constants::kFibStreamCloseGracePeriod);
+  auto disconnected = co_await folly::coro::co_awaitTry(
+      folly::coro::timeout(
+          co_withExecutor(
+              folly::getKeepAliveToken(pausedEvb),
+              pausedClient->co_getMyNodeName()),
+          kKvStorePublicationTimeout));
+  CO_ASSERT_TRUE(
+      disconnected
+          .hasException<apache::thrift::transport::TTransportException>());
+  EXPECT_EQ(nodeName_, co_await healthyClient.co_getMyNodeName());
+  DecisionRouteUpdate update;
+  update.mplsRoutesToDelete.insert(43);
+  fibRouteUpdatesQueue_.push(std::move(update));
+  auto last = co_await folly::coro::timeout(
+      healthyGen.next(), kKvStorePublicationTimeout);
+  CO_ASSERT_TRUE(last.has_value());
+  EXPECT_EQ(std::vector<int32_t>{43}, *last->mplsRoutesToDelete());
+  /* Transport closure precedes destruction of the paused server generators. */
+  const auto deadline =
+      std::chrono::steady_clock::now() + kKvStorePublicationTimeout;
+  while (handler_->getNumOpenFibStreams() != 1 &&
+         std::chrono::steady_clock::now() < deadline) {
+    co_await folly::coro::sleep(std::chrono::milliseconds(10));
+  }
+  CO_ASSERT_EQ(1, handler_->getNumOpenFibStreams());
+  auto fresh = co_await healthyClient.co_subscribeAndGetFibDetail();
+  EXPECT_EQ(1, handler_->getNumFibDetailSubscribers());
+}
+
 CO_TEST_F(OpenrCtrlStreamLimitsFixture, UpdateBeforeDumpReachesQueueStream) {
   co_await checkUpdateBeforeDumpReachesStream();
   EXPECT_EQ(0, handler_->getNumKvStorePublishers());
@@ -3379,12 +3532,12 @@ CO_TEST_F(OpenrCtrlFixture, SubscribeAndGetKvStoreRequiresSingleArea) {
  * A stream that Thrift stopped pulling stays open after stop(). Its client
  * reads nothing, so the writes fill the socket, pass the send quota, and
  * Thrift pauses the stream; its queue then overflows and leaves the registry
- * while the stream stays open. endKvStoreStreams() closes the connection,
+ * while the stream stays open. endCtrlStreams() closes the connection,
  * which ends the stream, and the server then stops at once. A second
  * subscriber sees only a last small key: when it arrives, the fan-out has
  * handled every earlier publication.
  */
-CO_TEST_F(OpenrCtrlStreamLimitsFixture, EndKvStoreStreamsEndsPausedStream) {
+CO_TEST_F(OpenrCtrlStreamLimitsFixture, EndCtrlStreamsEndsPausedStream) {
   constexpr size_t kValueBytes{1024 * 1024};
   // More than the socket buffers and the 32 MiB per-stream limit take.
   constexpr int kNumPublications{80};
@@ -3455,7 +3608,7 @@ CO_TEST_F(OpenrCtrlStreamLimitsFixture, EndKvStoreStreamsEndsPausedStream) {
   EXPECT_FALSE(
       handler_->waitForKvStoreStreamsToEnd(std::chrono::milliseconds(200)));
 
-  endKvStoreStreams(*handler_, {&server->getThriftServer()});
+  endCtrlStreams(*handler_, {&server->getThriftServer()});
 
   EXPECT_TRUE(handler_->waitForKvStoreStreamsToEnd(std::chrono::seconds(5)));
   EXPECT_EQ(0, handler_->getNumOpenKvStoreStreams());

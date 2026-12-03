@@ -107,6 +107,7 @@ macro(openr_add_ctrl_server_library)
       openr_common
       openr_config
       openr_kvstore_stream_registry
+      openr_fib_stream_registry
       openr_persistent_store
       openr_decision
       openr_dispatcher
