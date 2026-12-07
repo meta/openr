@@ -525,7 +525,7 @@ TEST(KvStoreStreamRegistryTest, ConcurrentFanOutPopAndRemove) {
   auto leaver = start(4, allKeysFilter(), 2, kNumPublications / 2, false);
   ASSERT_EQ(4, registry->size());
 
-  fanOutThread.getEventBase()->runInEventBaseThread([&]() {
+  fanOutThread.getEventBaseKeepAlive()->runInEventBaseThread([&]() {
     for (int64_t seq = 1; seq <= kNumPublications; ++seq) {
       registry->fanOut(makeSequencedPublication(seq), kTestLimits);
     }
