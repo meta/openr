@@ -95,7 +95,7 @@ class OpenrValidateCmd(OpenrCtrlCmd):
             check_res = {
                 "Spark": spark_pass,
                 "Link Monitor": lm_pass,
-                "KvStore": kvstore_pass == 0,
+                "KvStore": kvstore_pass,
                 "Fib": fib_pass == 0,
                 "Decision": decision_pass == 0,
                 "Prefix Manager": prefixmgr_pass,
