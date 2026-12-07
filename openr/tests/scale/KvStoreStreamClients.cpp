@@ -641,18 +641,19 @@ KvStoreStreamClients::KvStoreStreamClients(
   ioExecutor_ = std::make_unique<folly::IOThreadPoolExecutor>(
       std::clamp<size_t>(numClients, 1, kMaxIoThreads));
   for (auto& sub : subscribers_) {
-    sub->evb = ioExecutor_->getEventBase();
+    auto evbKeepAlive = ioExecutor_->getEventBaseKeepAlive();
+    sub->evb = evbKeepAlive.get();
     scope_.add(
         folly::coro::co_withExecutor(
-            folly::getKeepAliveToken(sub->evb),
+            std::move(evbKeepAlive),
             runSubscriber(*sub, dut_, onStatsChange_)));
   }
   for (auto& poller : pollers_) {
-    poller->evb = ioExecutor_->getEventBase();
+    auto evbKeepAlive = ioExecutor_->getEventBaseKeepAlive();
+    poller->evb = evbKeepAlive.get();
     scope_.add(
         folly::coro::co_withExecutor(
-            folly::getKeepAliveToken(poller->evb),
-            runPoller(*poller, dut_, onStatsChange_)));
+            std::move(evbKeepAlive), runPoller(*poller, dut_, onStatsChange_)));
   }
   XLOGF(
       INFO,
@@ -810,12 +811,13 @@ KvStoreStreamClients::getStats() const {
 
 folly::Try<std::map<std::string, int64_t>>
 KvStoreStreamClients::getDutCounters(const std::string& regex) {
-  auto* evb = ioExecutor_->getEventBase();
+  auto evbKeepAlive = ioExecutor_->getEventBaseKeepAlive();
+  auto* evb = evbKeepAlive.get();
   // Synchronous adapter, as the destructor.
   return folly::makeTryWith([&] {
     return folly::coro::blockingWait(
         folly::coro::co_withExecutor(
-            folly::getKeepAliveToken(evb), readDutCounters(evb, dut_, regex)));
+            std::move(evbKeepAlive), readDutCounters(evb, dut_, regex)));
   });
 }
 
