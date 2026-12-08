@@ -488,7 +488,7 @@ Session::setupSparkFaker(const std::vector<std::string>& dutNeighborNames) {
       throw se;
     }
     usable.push_back(
-        {ifName, ifIndex, addrs.front(), ipv4FromVlanIfName(ifName)});
+        {ifName, ifIndex, addrs.front(), resolveNeighborIpv4Addr(ifName)});
   }
 
   for (const auto& iface : usable) {

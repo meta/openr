@@ -85,4 +85,59 @@ ipv4FromVlanIfName(const std::string& ifName) {
   }
 }
 
+std::optional<std::string>
+firstIpv4Addr(const struct ifaddrs* list, const std::string& ifName) {
+  for (auto* ifa = list; ifa != nullptr; ifa = ifa->ifa_next) {
+    if (ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET ||
+        ifa->ifa_name == nullptr || ifName != ifa->ifa_name) {
+      continue;
+    }
+    const auto* sin =
+        reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
+    char buf[INET_ADDRSTRLEN];
+    if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+      return std::string(buf);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string>
+lookupIpv4Addr(const std::string& ifName) {
+  struct ifaddrs* ifaddr = nullptr;
+  if (getifaddrs(&ifaddr) == -1) {
+    XLOGF(ERR, "getifaddrs failed: {}", strerror(errno));
+    return std::nullopt;
+  }
+  auto result = firstIpv4Addr(ifaddr, ifName);
+  freeifaddrs(ifaddr);
+  return result;
+}
+
+std::string
+neighborIpv4Addr(
+    const std::string& ifName,
+    const std::optional<std::string>& configuredAddr) {
+  return configuredAddr.value_or(ipv4FromVlanIfName(ifName));
+}
+
+std::string
+resolveNeighborIpv4Addr(const std::string& ifName) {
+  auto addr = neighborIpv4Addr(ifName, lookupIpv4Addr(ifName));
+  if (addr == "0.0.0.0") {
+    XLOGF(
+        WARN,
+        "Interface {} has no IPv4 address or numeric VLAN suffix: simulated "
+        "neighbors advertise 0.0.0.0, which a DUT with enable_v4 rejects",
+        ifName);
+  } else {
+    XLOGF(
+        INFO,
+        "Interface {}: simulated neighbors advertise IPv4 {}",
+        ifName,
+        addr);
+  }
+  return addr;
+}
+
 } // namespace openr

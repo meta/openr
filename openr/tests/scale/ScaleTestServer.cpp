@@ -48,6 +48,7 @@
 #include <openr/tests/scale/InterruptibleCommandReader.h>
 #include <openr/tests/scale/KvStoreDataBuilder.h>
 #include <openr/tests/scale/KvStoreThriftInjector.h>
+#include <openr/tests/scale/NetInterfaceUtils.h>
 #include <openr/tests/scale/RealSparkIo.h>
 #include <openr/tests/scale/SparkFaker.h>
 #include <openr/tests/scale/TopologyFactory.h>
@@ -902,6 +903,7 @@ main(int argc, char** argv) {
           XLOGF(INFO, "  - {}", addr);
         }
       }
+      const auto v4Addr = openr::resolveNeighborIpv4Addr(ifName);
 
       /*
        * Add neighbors for this interface
@@ -920,24 +922,6 @@ main(int argc, char** argv) {
          * Each spine is differentiated by its unique thrift ctrl port.
          */
         std::string v6Addr = ifLinkLocal;
-
-        /*
-         * Generate IPv4 address matching setup_vlans.sh scheme:
-         * test server = 10.0.<vlan>.1, DUT = 10.0.<vlan>.2
-         * Extract VLAN ID from interface name (e.g., "et4_15_1.3" -> 3)
-         */
-        std::string v4Addr = "0.0.0.0";
-        auto dotPos = ifName.rfind('.');
-        if (dotPos != std::string::npos) {
-          try {
-            int vlanId = std::stoi(ifName.substr(dotPos + 1));
-            int v4o2 = vlanId / 256;
-            int v4o3 = vlanId % 256;
-            v4Addr = fmt::format("10.{}.{}.1", v4o2, v4o3);
-          } catch (const std::exception&) {
-            /* not a numeric VLAN suffix, keep 0.0.0.0 */
-          }
-        }
 
         faker->addNeighbor(
             neighborName,

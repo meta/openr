@@ -9,8 +9,11 @@
 
 #include <netinet/in.h>
 
+#include <optional>
 #include <string>
 #include <vector>
+
+struct ifaddrs;
 
 namespace openr {
 
@@ -44,5 +47,39 @@ std::vector<std::string> lookupLinkLocalAddrs(const std::string& ifName);
  * name has no numeric VLAN suffix.
  */
 std::string ipv4FromVlanIfName(const std::string& ifName);
+
+/*
+ * First IPv4 address of `ifName` in a getifaddrs() list, in list order (the
+ * order the addresses were added). Labelled secondaries such as "eth0:1" carry
+ * their own name and do not match. Pure, for testing the filtering.
+ */
+std::optional<std::string> firstIpv4Addr(
+    const struct ifaddrs* list, const std::string& ifName);
+
+/*
+ * firstIpv4Addr() over the host's getifaddrs(). Returns std::nullopt if the
+ * interface has no IPv4 address, or if getifaddrs() fails (logged).
+ */
+std::optional<std::string> lookupIpv4Addr(const std::string& ifName);
+
+/*
+ * IPv4 address a simulated neighbor on `ifName` advertises as its Spark
+ * transport address. Prefers the interface's configured address, as a real
+ * neighbor would; otherwise falls back to ipv4FromVlanIfName(). A DUT with
+ * enable_v4 rejects a neighbor whose address is outside the link's subnet,
+ * which "0.0.0.0" always is. E.g.:
+ *   ("po100", "10.1.2.3")    -> "10.1.2.3"
+ *   ("eth0.3", std::nullopt) -> "10.0.3.1"
+ *   ("po100", std::nullopt)  -> "0.0.0.0"
+ */
+std::string neighborIpv4Addr(
+    const std::string& ifName,
+    const std::optional<std::string>& configuredAddr);
+
+/*
+ * neighborIpv4Addr() for a local interface, logging the result: INFO for an
+ * address, WARN for "0.0.0.0".
+ */
+std::string resolveNeighborIpv4Addr(const std::string& ifName);
 
 } // namespace openr
