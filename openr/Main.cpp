@@ -323,7 +323,7 @@ main(int argc, char** argv) {
       nlOpenrEvb->getEvb(), netlinkEventsQueue);
   startEventBase(
       allThreads, orderedEvbs, watchdog, "netlink", std::move(nlOpenrEvb));
-  watchdog->addQueue(netlinkEventsQueue, "netlinkEventsQueue");
+  addQueueToWatchdog(watchdog, netlinkEventsQueue, "netlinkEventsQueue");
 
   // Start NetlinkFibHandler if specified
   if (config->isNetlinkFibHandlerEnabled()) {
@@ -368,7 +368,7 @@ main(int argc, char** argv) {
           config,
           Constants::kEventLogCategory.toString(),
           logSampleQueue.getReader("monitor")));
-  watchdog->addQueue(logSampleQueue, "logSampleQueue");
+  addQueueToWatchdog(watchdog, logSampleQueue, "logSampleQueue");
 
   // Start KvStore
   auto kvStore = startEventBase(
@@ -384,7 +384,7 @@ main(int argc, char** argv) {
           config->getAreaIds(),
           config->toThriftKvStoreConfig(),
           config->getFabricConfig()));
-  watchdog->addQueue(kvStoreUpdatesQueue, "kvStoreUpdatesQueue");
+  addQueueToWatchdog(watchdog, kvStoreUpdatesQueue, "kvStoreUpdatesQueue");
 
   // Start Dispatcher
   auto dispatcher = startEventBase(
@@ -437,8 +437,10 @@ main(int argc, char** argv) {
   auto linkMonitorKvStoreUpdatesReader = dispatcher->getReader(
       {"link-monitor"}, "linkMonitor", publicationSuppressionPolicy);
 
-  watchdog->addQueue(
-      *kvStorePublicationsDispatcherQueue, "kvStorePublicationsQueue");
+  addQueueToWatchdog(
+      watchdog,
+      *kvStorePublicationsDispatcherQueue,
+      "kvStorePublicationsQueue");
 
   // PrefixManager will wait for Fib programming and publishing updates
   auto prefixManager = startEventBase(
@@ -454,9 +456,10 @@ main(int argc, char** argv) {
           prefixMgrPrefixUpdatesQueueReader,
           fibRoutesUpdateQueueReader,
           config));
-  watchdog->addQueue(kvRequestQueue, "kvRequestQueue");
-  watchdog->addQueue(staticRouteUpdatesQueue, "staticRouteUpdatesQueue");
-  watchdog->addQueue(prefixUpdatesQueue, "prefixUpdatesQueue");
+  addQueueToWatchdog(watchdog, kvRequestQueue, "kvRequestQueue");
+  addQueueToWatchdog(
+      watchdog, staticRouteUpdatesQueue, "staticRouteUpdatesQueue");
+  addQueueToWatchdog(watchdog, prefixUpdatesQueue, "prefixUpdatesQueue");
 
   // Start NeighborMonitor
   if (config->isNeighborMonitorEnabled()) {
@@ -466,7 +469,7 @@ main(int argc, char** argv) {
         watchdog,
         "neighbor-monitor",
         std::make_unique<NeighborMonitor>(addrEventsQueue));
-    watchdog->addQueue(addrEventsQueue, "addrEventsQueue");
+    addQueueToWatchdog(watchdog, addrEventsQueue, "addrEventsQueue");
   }
 
   // Start Spark
@@ -482,7 +485,7 @@ main(int argc, char** argv) {
           neighborUpdatesQueue,
           std::make_shared<IoProvider>(),
           config));
-  watchdog->addQueue(neighborUpdatesQueue, "neighborUpdatesQueue");
+  addQueueToWatchdog(watchdog, neighborUpdatesQueue, "neighborUpdatesQueue");
 
   // Start LinkMonitor
   auto linkMonitor = startEventBase(
@@ -502,8 +505,8 @@ main(int argc, char** argv) {
           std::move(linkMonitorKvStoreUpdatesReader),
           std::move(linkMonitorNeighborUpdatesQueueReader),
           std::move(linkMonitorNetlinkEventsQueueReader)));
-  watchdog->addQueue(interfaceUpdatesQueue, "interfaceUpdatesQueue");
-  watchdog->addQueue(peerUpdatesQueue, "peerUpdatesQueue");
+  addQueueToWatchdog(watchdog, interfaceUpdatesQueue, "interfaceUpdatesQueue");
+  addQueueToWatchdog(watchdog, peerUpdatesQueue, "peerUpdatesQueue");
 
   // Setup the SSL policy
   std::shared_ptr<wangle::SSLContextConfig> sslContext;
@@ -547,7 +550,7 @@ main(int argc, char** argv) {
           std::move(decisionStaticRouteUpdatesQueueReader),
           routeUpdatesQueue,
           kvRequestQueue));
-  watchdog->addQueue(routeUpdatesQueue, "routeUpdatesQueue");
+  addQueueToWatchdog(watchdog, routeUpdatesQueue, "routeUpdatesQueue");
 
   // Start Fib
   auto fib = startEventBase(
@@ -559,7 +562,7 @@ main(int argc, char** argv) {
           config,
           std::move(fibDecisionRouteUpdatesQueueReader),
           fibRouteUpdatesQueue));
-  watchdog->addQueue(fibRouteUpdatesQueue, "fibRouteUpdatesQueue");
+  addQueueToWatchdog(watchdog, fibRouteUpdatesQueue, "fibRouteUpdatesQueue");
 
   /*
    * Create Open/R control handler

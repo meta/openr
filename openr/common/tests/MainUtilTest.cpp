@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <string>
+#include <thread>
 #include <vector>
 
 #include <fmt/format.h>
@@ -15,9 +17,76 @@
 #include <openr/common/Constants.h>
 #include <openr/common/MainUtil.h>
 #include <openr/config/Config.h>
+#include <openr/messaging/ReplicateQueue.h>
 #include <openr/tests/utils/Utils.h>
+#include <openr/watchdog/Watchdog.h>
 
 namespace openr {
+
+namespace {
+
+const std::string kQueueName{"testQueue"};
+
+/*
+ * Records the names that Watchdog::addQueue() passes to setQueueName(). A
+ * recorded name proves that the watchdog registered the queue.
+ */
+class FakeReplicateQueue : public messaging::ReplicateQueueBase {
+ public:
+  size_t
+  getNumReaders() override {
+    return 0;
+  }
+
+  size_t
+  getNumWrites() override {
+    return 0;
+  }
+
+  std::vector<messaging::RWQueueStats>
+  getReplicationStats() override {
+    return {};
+  }
+
+  void
+  setQueueName(const std::string& name) override {
+    queueNames.push_back(name);
+  }
+
+  std::vector<std::string> queueNames;
+};
+
+} // namespace
+
+/*
+ * Main passes a null watchdog when enable_watchdog is false or unset. The
+ * helper must skip registration instead of dereferencing the null pointer.
+ */
+TEST(MainUtilTest, AddQueueToWatchdogSkipsNullWatchdog) {
+  FakeReplicateQueue queue;
+
+  addQueueToWatchdog(nullptr, queue, kQueueName);
+
+  EXPECT_TRUE(queue.queueNames.empty());
+}
+
+TEST(MainUtilTest, AddQueueToWatchdogRegistersQueue) {
+  auto tConfig = getBasicOpenrConfig();
+  tConfig.watchdog_config() = thrift::WatchdogConfig{};
+  tConfig.enable_watchdog() = true;
+  FakeReplicateQueue queue;
+  Watchdog watchdog(std::make_shared<Config>(tConfig));
+  // Main starts the watchdog thread before it registers any queue.
+  std::thread watchdogThread([&watchdog]() { watchdog.run(); });
+  watchdog.waitUntilRunning();
+
+  addQueueToWatchdog(&watchdog, queue, kQueueName);
+
+  EXPECT_EQ(std::vector<std::string>{kQueueName}, queue.queueNames);
+
+  watchdog.stop();
+  watchdogThread.join();
+}
 
 TEST(MainUtilTest, ConfigureCtrlThriftServerLimits) {
   apache::thrift::ThriftServer server;

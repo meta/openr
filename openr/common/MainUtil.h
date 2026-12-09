@@ -9,6 +9,7 @@
 
 #include <vector>
 
+#include <folly/CppAttributes.h>
 #include <folly/logging/xlog.h>
 #include <thrift/lib/cpp2/server/ThriftServer.h>
 
@@ -64,6 +65,16 @@ startEventBase(
 
   return t;
 }
+
+/**
+ * Register `queue` with `watchdog` under `name`. Do nothing when `watchdog` is
+ * null. The watchdog is null when enable_watchdog is false or unset. This
+ * mirrors startEventBase(), which skips addEvb() for a null watchdog.
+ */
+void addQueueToWatchdog(
+    Watchdog* FOLLY_NULLABLE watchdog,
+    messaging::ReplicateQueueBase& queue,
+    const std::string& name);
 
 std::shared_ptr<apache::thrift::ThriftServer> setUpThriftServer(
     std::shared_ptr<const Config> config,

@@ -54,6 +54,16 @@ waitForFibService(const folly::EventBase& signalHandlerEvb, int port) {
   return true;
 }
 
+void
+addQueueToWatchdog(
+    Watchdog* FOLLY_NULLABLE watchdog,
+    messaging::ReplicateQueueBase& queue,
+    const std::string& name) {
+  if (watchdog) {
+    watchdog->addQueue(queue, name);
+  }
+}
+
 std::shared_ptr<apache::thrift::ThriftServer>
 setUpThriftServer(
     std::shared_ptr<const Config> config,
