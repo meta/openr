@@ -163,7 +163,7 @@ KvStoreStreamQueue::enterMergeMode(State& state, size_t mergeExitBytes) {
   std::deque<KvStoreStreamMessage> folded;
   folded.swap(state.messages);
   state.messageBytes = 0;
-  facebook::fb303::fbData->addStatValue(
+  facebook::fb303::fbData.ref().addStatValue(
       kMergeModeEntriesStat, 1, facebook::fb303::COUNT);
   return folded;
 }
@@ -412,7 +412,7 @@ KvStoreStreamRegistry::tryAdd(
   });
   for (const auto reclaimedId : reclaimed) {
     ++snapshotSlotReclaims_;
-    facebook::fb303::fbData->addStatValue(
+    facebook::fb303::fbData.ref().addStatValue(
         kSnapshotSlotReclaimsStat, 1, facebook::fb303::COUNT);
     XLOGF(
         WARNING,
@@ -477,7 +477,7 @@ KvStoreStreamRegistry::erase(State& state, int64_t id) {
     setSlowClients(state, state.slowClients > 0 ? state.slowClients - 1 : 0);
   }
   state.subscribers.erase(it);
-  facebook::fb303::fbData->setCounter(
+  facebook::fb303::fbData.ref().setCounter(
       kSubscribersCounter, state.subscribers.size());
   return true;
 }
@@ -493,7 +493,7 @@ void
 KvStoreStreamRegistry::setSlowClients(State& state, size_t slowClients) {
   state.slowClients = slowClients;
   slowClients_ = slowClients;
-  facebook::fb303::fbData->setCounter(kSlowClientsCounter, slowClients);
+  facebook::fb303::fbData.ref().setCounter(kSlowClientsCounter, slowClients);
 }
 
 void
@@ -613,7 +613,7 @@ KvStoreStreamRegistry::fanOut(
 
   for (const auto id : overflowed) {
     ++overflowDrops_;
-    facebook::fb303::fbData->addStatValue(
+    facebook::fb303::fbData.ref().addStatValue(
         kOverflowDropsStat, 1, facebook::fb303::COUNT);
     XLOGF(
         WARNING,
@@ -624,7 +624,8 @@ KvStoreStreamRegistry::fanOut(
   // A closed stream leaves at once: it no longer counts for admission.
   removeClosed(overflowed);
   enforceTotalBudget(limits.maxTotalBytes);
-  facebook::fb303::fbData->setCounter(kQueuedBytesCounter, referencedBytes());
+  facebook::fb303::fbData.ref().setCounter(
+      kQueuedBytesCounter, referencedBytes());
 }
 
 void
@@ -689,11 +690,13 @@ KvStoreStreamRegistry::evaluateSlowClients(
     setSlowClients(state, numSlow);
   });
 
-  facebook::fb303::fbData->setCounter(kMaxOccupancyCounter, maxOccupancyPct);
-  facebook::fb303::fbData->setCounter(kQueuedBytesCounter, referencedBytes());
+  facebook::fb303::fbData.ref().setCounter(
+      kMaxOccupancyCounter, maxOccupancyPct);
+  facebook::fb303::fbData.ref().setCounter(
+      kQueuedBytesCounter, referencedBytes());
   for (const auto& subscriber : entered) {
     ++slowClientEvents_;
-    facebook::fb303::fbData->addStatValue(
+    facebook::fb303::fbData.ref().addStatValue(
         kSlowClientEventsStat, 1, facebook::fb303::COUNT);
     XLOGF(
         WARNING,
@@ -750,7 +753,7 @@ KvStoreStreamRegistry::enforceTotalBudget(size_t maxTotalBytes) {
             "KvStore stream total budget of {} bytes exceeded",
             maxTotalBytes)));
     ++budgetDrops_;
-    facebook::fb303::fbData->addStatValue(
+    facebook::fb303::fbData.ref().addStatValue(
         kBudgetDropsStat, 1, facebook::fb303::COUNT);
     XLOGF(
         WARNING,
