@@ -152,6 +152,12 @@ struct InterfaceMetricStatic {
   1: optional list<string> interface_regexes;
   /** Metric to be used for matching interfaces. */
   2: optional i32 metric;
+  /**
+   * Maximum metric for matching interfaces. When set, the final adjacency
+   * metric advertised into KvStore (and hence used by SPF) never exceeds
+   * this value, even after various overrides are applied.
+   */
+  3: optional i32 max_metric;
 }
 
 struct LinkMonitorConfig {
