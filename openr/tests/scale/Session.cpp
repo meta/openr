@@ -8,9 +8,12 @@
 #include <openr/tests/scale/Session.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
+#include <openr/common/LsdbUtil.h>
+#include <openr/common/NetworkUtil.h>
 #include <openr/tests/scale/AreaVerification.h>
 #include <openr/tests/scale/DutPatcher.h>
 #include <openr/tests/scale/KvStoreDataBuilder.h>
@@ -645,6 +648,83 @@ std::vector<std::string>
 Session::listNodes() const {
   std::lock_guard<std::mutex> g(mutationMutex_);
   return listNodesUnlocked();
+}
+
+int64_t
+Session::advertisePrefix(
+    const std::string& node,
+    const std::string& area,
+    const thrift::PrefixEntry& prefix) {
+  return publishPrefix(node, area, prefix, /*withdraw=*/false);
+}
+
+int64_t
+Session::withdrawPrefix(
+    const std::string& node,
+    const std::string& area,
+    const thrift::IpPrefix& prefix) {
+  return publishPrefix(
+      node, area, createPrefixEntry(prefix), /*withdraw=*/true);
+}
+
+int64_t
+Session::publishPrefix(
+    const std::string& node,
+    const std::string& area,
+    thrift::PrefixEntry prefix,
+    bool withdraw) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  const auto router = topology_.routers.find(node);
+  if (node == dutNodeName_ || router == topology_.routers.end()) {
+    thrift::UnknownNodeError error;
+    error.message() = fmt::format("Unknown synthetic node: {}", node);
+    throw error;
+  }
+  if (area != router->second.area) {
+    thrift::PrefixMutationError error;
+    error.message() = fmt::format(
+        "Synthetic node {} is in area '{}', not '{}'",
+        node,
+        router->second.area,
+        area);
+    throw error;
+  }
+
+  try {
+    const auto& ipPrefix = *prefix.prefix();
+    const auto length = *ipPrefix.prefixLength();
+    const auto addrSize = ipPrefix.prefixAddress()->addr()->size();
+    if ((addrSize != 4 && addrSize != 16) || length < 0 ||
+        static_cast<size_t>(length) > 8 * addrSize) {
+      throw std::invalid_argument("Invalid IP prefix");
+    }
+    const auto network = toIPNetwork(ipPrefix);
+    prefix.prefix() = toIpPrefix(network);
+    const auto key = PrefixKey(node, network, area).getPrefixKeyV2();
+    const auto currentVersion = injector_->getKeyVersion(key, area).value_or(0);
+    auto& attemptedVersion = prefixVersions_[key];
+    const auto latestVersion =
+        std::max({int64_t{1}, attemptedVersion, currentVersion});
+    if (latestVersion == std::numeric_limits<int64_t>::max()) {
+      throw std::overflow_error("KvStore version exhausted");
+    }
+    // Keep the attempted version even if the RPC fails after the DUT applies
+    // it.
+    attemptedVersion = latestVersion + 1;
+    const auto value =
+        createPrefixKeyValue(node, attemptedVersion, prefix, area, withdraw)
+            .second;
+    injector_->setKey(key, value, area);
+    if (kvManager_) {
+      kvManager_->propagateKeyUpdate(key, value, area);
+    }
+    return attemptedVersion;
+  } catch (const std::exception& ex) {
+    thrift::PrefixMutationError error;
+    error.message() = fmt::format(
+        "Prefix mutation for {} in area '{}': {}", node, area, ex.what());
+    throw error;
+  }
 }
 
 void

@@ -8,6 +8,7 @@
 #include <openr/tests/scale/KvStoreThriftInjector.h>
 
 #include <algorithm>
+#include <stdexcept>
 
 #include <fmt/format.h>
 #include <folly/io/async/AsyncSocket.h>
@@ -429,6 +430,44 @@ KvStoreThriftInjector::removeNode(
         "[KVSTORE-INJECTOR] ERROR: Failed to remove node {}: {}",
         nodeName,
         e.what());
+  }
+}
+
+std::optional<int64_t>
+KvStoreThriftInjector::getKeyVersion(
+    const std::string& key, const std::string& area) {
+  if (!isConnected()) {
+    throw std::runtime_error("DUT KvStore is disconnected");
+  }
+  thrift::Publication pub;
+  client_->sync_getKvStoreKeyValsArea(pub, {key}, area);
+  const auto it = pub.keyVals()->find(key);
+  if (it == pub.keyVals()->end()) {
+    return std::nullopt;
+  }
+  return *it->second.version();
+}
+
+void
+KvStoreThriftInjector::setKey(
+    const std::string& key,
+    const thrift::Value& value,
+    const std::string& area) {
+  if (!isConnected()) {
+    throw std::runtime_error("DUT KvStore is disconnected");
+  }
+  thrift::KeySetParams params;
+  params.keyVals()->emplace(key, value);
+  thrift::SetKeyValsResult result;
+  client_->sync_setKvStoreKeyValues(result, params, area);
+  if (const auto it = result.noMergeReasons()->find(key);
+      it != result.noMergeReasons()->end()) {
+    throw std::runtime_error(
+        fmt::format(
+            "DUT rejected KvStore version {} for {} (reason {})",
+            *value.version(),
+            key,
+            static_cast<int>(it->second)));
   }
 }
 

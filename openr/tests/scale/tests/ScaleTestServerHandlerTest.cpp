@@ -17,8 +17,11 @@
 #include <folly/coro/Task.h>
 #include <gtest/gtest.h>
 
+#include <thrift/lib/cpp2/protocol/Serializer.h>
 #include <thrift/lib/cpp2/util/ScopedServerInterfaceThread.h>
 
+#include <openr/common/LsdbUtil.h>
+#include <openr/common/NetworkUtil.h>
 #include <openr/if/gen-cpp2/OpenrCtrl.h>
 #include <openr/tests/scale/ScaleTestServerHandler.h>
 #include <openr/tests/scale/Session.h>
@@ -71,6 +74,52 @@ class AreaRecordingDut final : public thrift::OpenrCtrlSvIf {
     co_return;
   }
 
+  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  co_getKvStoreKeyValsArea(
+      std::unique_ptr<std::vector<std::string>> keys,
+      std::unique_ptr<std::string> area) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto publication = std::make_unique<thrift::Publication>();
+    publication->area() = *area;
+    if (const auto it = prefixKeys_.find(*area); it != prefixKeys_.end()) {
+      for (const auto& key : *keys) {
+        if (const auto value = it->second.find(key);
+            value != it->second.end()) {
+          publication->keyVals()->emplace(key, value->second);
+        }
+      }
+    }
+    co_return publication;
+  }
+
+  folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+  co_setKvStoreKeyValues(
+      std::unique_ptr<thrift::KeySetParams> params,
+      std::unique_ptr<std::string> area) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto result = std::make_unique<thrift::SetKeyValsResult>();
+    auto& keys = prefixKeys_[*area];
+    const bool reject = std::exchange(failNext_, false);
+    for (const auto& [key, value] : *params->keyVals()) {
+      const auto old = keys.find(key);
+      if (reject ||
+          (old != keys.end() && *value.version() <= *old->second.version())) {
+        result->noMergeReasons()->emplace(
+            key, thrift::KvStoreNoMergeReason::OLD_VERSION);
+      } else {
+        keys.insert_or_assign(key, value);
+      }
+    }
+    writes_.emplace_back(std::move(*area), std::move(*params->keyVals()));
+    co_return result;
+  }
+
+  void
+  seedPrefix(std::string area, std::string key, thrift::Value value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    prefixKeys_[std::move(area)].emplace(std::move(key), std::move(value));
+  }
+
   Writes
   takeWrites() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -86,6 +135,7 @@ class AreaRecordingDut final : public thrift::OpenrCtrlSvIf {
  private:
   std::mutex mutex_;
   bool failNext_{false};
+  std::map<std::string, thrift::KeyVals> prefixKeys_;
   Writes writes_;
 };
 
@@ -167,6 +217,75 @@ TEST(ScaleTestSessionAreaTest, NodeAndLinkMutationsKeepTheirOriginatingAreas) {
   expectWritesInAreas(dut->takeWrites(), session, {"pod", "plane"});
 }
 
+TEST_F(ScaleTestServerHandlerTest, ExactSyntheticPrefixLifecycle) {
+  auto dut = std::make_shared<AreaRecordingDut>();
+  apache::thrift::ScopedServerInterfaceThread dutServer(dut);
+  auto cfg = test::MakeTestConfig();
+  cfg.dut()->port() = dutServer.getPort();
+  cfg.topology()->areas() = {"pod", "plane"};
+  client_->sync_startTest(cfg);
+
+  const std::string node = "pod-spine-0";
+  const auto ipPrefix = toIpPrefix("2001:db8:10::/64");
+  auto entry = createPrefixEntry(ipPrefix);
+  const auto [key, retainedValue] =
+      createPrefixKeyValue(node, 41, entry, "pod");
+  dut->seedPrefix("pod", key, retainedValue);
+
+  EXPECT_THROW(
+      client_->sync_advertisePrefix("dut", "pod", entry),
+      thrift::UnknownNodeError);
+  EXPECT_THROW(
+      client_->sync_advertisePrefix(node, "plane", entry),
+      thrift::PrefixMutationError);
+  auto invalid = entry;
+  invalid.prefix()->prefixLength() = 256;
+  EXPECT_THROW(
+      client_->sync_advertisePrefix(node, "pod", invalid),
+      thrift::PrefixMutationError);
+  EXPECT_TRUE(dut->takeWrites().empty());
+
+  const auto firstVersion = client_->sync_advertisePrefix(node, "pod", entry);
+  EXPECT_EQ(firstVersion, 42);
+  entry.tags()->insert("test:updated");
+  dut->failNextWrite();
+  EXPECT_THROW(
+      client_->sync_advertisePrefix(node, "pod", entry),
+      thrift::PrefixMutationError);
+  const auto updateVersion = client_->sync_advertisePrefix(node, "pod", entry);
+  EXPECT_EQ(updateVersion, firstVersion + 2);
+
+  const auto withdrawalVersion =
+      client_->sync_withdrawPrefix(node, "pod", ipPrefix);
+  EXPECT_EQ(withdrawalVersion, updateVersion + 1);
+
+  const auto writes = dut->takeWrites();
+  ASSERT_EQ(writes.size(), 4);
+  for (const auto& [area, keys] : writes) {
+    EXPECT_EQ(area, "pod");
+    ASSERT_EQ(keys.size(), 1);
+    ASSERT_TRUE(keys.contains(key));
+    EXPECT_EQ(*keys.at(key).originatorId(), node);
+  }
+
+  thrift::PrefixDatabase update;
+  apache::thrift::CompactSerializer::deserialize(
+      *writes[2].second.at(key).value(), update);
+  EXPECT_FALSE(*update.deletePrefix());
+  ASSERT_EQ(update.prefixEntries()->size(), 1);
+  EXPECT_EQ(update.prefixEntries()->front(), entry);
+
+  thrift::PrefixDatabase withdrawn;
+  apache::thrift::CompactSerializer::deserialize(
+      *writes.back().second.at(key).value(), withdrawn);
+  EXPECT_TRUE(*withdrawn.deletePrefix());
+  ASSERT_EQ(withdrawn.prefixEntries()->size(), 1);
+  EXPECT_EQ(*withdrawn.prefixEntries()->front().prefix(), ipPrefix);
+  EXPECT_EQ(*writes.back().second.at(key).version(), withdrawalVersion);
+
+  client_->sync_stopTest();
+}
+
 TEST_F(ScaleTestServerHandlerTest, StopBeforeStartThrows) {
   EXPECT_THROW(client_->sync_stopTest(), thrift::NotRunningError);
 }
@@ -182,6 +301,17 @@ TEST_F(ScaleTestServerHandlerTest, GetStatusBeforeStartReportsNotRunning) {
   EXPECT_FALSE(*s.running());
   EXPECT_FALSE(s.elapsedSec().has_value());
   EXPECT_FALSE(s.neighborCount().has_value());
+}
+
+TEST_F(ScaleTestServerHandlerTest, PrefixMutationRequiresRunningSession) {
+  const auto ipPrefix = toIpPrefix("198.51.100.0/24");
+  EXPECT_THROW(
+      client_->sync_advertisePrefix(
+          "spine-0", "0", createPrefixEntry(ipPrefix)),
+      thrift::NotRunningError);
+  EXPECT_THROW(
+      client_->sync_withdrawPrefix("spine-0", "0", ipPrefix),
+      thrift::NotRunningError);
 }
 
 TEST_F(ScaleTestServerHandlerTest, DownNodeBeforeStartThrows) {

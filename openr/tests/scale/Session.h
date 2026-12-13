@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -54,6 +55,14 @@ class Session {
   void start();
 
   // Mutations.
+  int64_t advertisePrefix(
+      const std::string& node,
+      const std::string& area,
+      const thrift::PrefixEntry& prefix);
+  int64_t withdrawPrefix(
+      const std::string& node,
+      const std::string& area,
+      const thrift::IpPrefix& prefix);
   void downNode(const std::string& name);
   void upNode(const std::string& name);
   void downLink(const std::string& a, const std::string& b);
@@ -154,6 +163,12 @@ class Session {
    */
   std::set<std::string> omitSetFor(const std::string& node) const;
 
+  int64_t publishPrefix(
+      const std::string& node,
+      const std::string& area,
+      thrift::PrefixEntry prefix,
+      bool withdraw);
+
   using KeyValsByArea = KvStoreThriftInjector::KeyValsByArea;
 
   void propagateKeyVals(const KeyValsByArea& keyValsByArea);
@@ -175,6 +190,7 @@ class Session {
   std::set<std::pair<std::string, std::string>> downedLinks_;
   std::atomic<int64_t> cmdVersion_{1};
   std::atomic<int64_t> fakeKeyVersion_{1};
+  std::map<std::string, int64_t> prefixVersions_;
 
   std::unique_ptr<KvStoreThriftInjector> injector_;
   std::shared_ptr<DutMonitor> dutMonitor_;

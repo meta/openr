@@ -156,6 +156,30 @@ ScaleTestServerHandler::sync_listNodes(std::vector<std::string>& out) {
   out = snap->listNodes();
 }
 
+int64_t
+ScaleTestServerHandler::sync_advertisePrefix(
+    std::unique_ptr<std::string> nodeName,
+    std::unique_ptr<std::string> area,
+    std::unique_ptr<thrift::PrefixEntry> prefix) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  return snap->advertisePrefix(*nodeName, *area, *prefix);
+}
+
+int64_t
+ScaleTestServerHandler::sync_withdrawPrefix(
+    std::unique_ptr<std::string> nodeName,
+    std::unique_ptr<std::string> area,
+    std::unique_ptr<thrift::IpPrefix> prefix) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  return snap->withdrawPrefix(*nodeName, *area, *prefix);
+}
+
 void
 ScaleTestServerHandler::sync_downNode(std::unique_ptr<std::string> nodeName) {
   auto snap = snapshot();

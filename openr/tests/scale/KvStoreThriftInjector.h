@@ -9,6 +9,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -127,6 +128,16 @@ class KvStoreThriftInjector {
    */
   thrift::Publication getKeys(
       const std::string& keyPrefix, const std::string& areaName = "0");
+
+  // Throws if the exact lookup fails. An absent key returns nullopt.
+  std::optional<int64_t> getKeyVersion(
+      const std::string& key, const std::string& area);
+
+  // Throws if the DUT rejects the value or the RPC fails.
+  void setKey(
+      const std::string& key,
+      const thrift::Value& value,
+      const std::string& area);
 
   /*
    * Collect the DUT's keys for several areas, keyed by area. Calls getKeys()

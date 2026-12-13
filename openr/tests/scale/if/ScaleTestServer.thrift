@@ -7,6 +7,8 @@
 
 package "meta.com/openr/tests/scale"
 
+include "openr/if/Network.thrift"
+include "openr/if/Types.thrift"
 include "thrift/annotation/thrift.thrift"
 
 namespace cpp2 openr.thrift
@@ -311,6 +313,10 @@ exception UnknownNodeError {
   @thrift.ExceptionMessage
   1: string message;
 }
+exception PrefixMutationError {
+  @thrift.ExceptionMessage
+  1: string message;
+}
 exception UnknownAdjacencyError {
   @thrift.ExceptionMessage
   1: string message;
@@ -334,6 +340,29 @@ service ScaleTestServer {
   TestStatus getTestStatus();
 
   list<string> listNodes() throws (1: NotRunningError notRunning);
+
+  // Advertise or replace the exact prefix from a synthetic node in its area.
+  // The return value is the accepted KvStore version.
+  i64 advertisePrefix(
+    1: string nodeName,
+    2: string area,
+    3: Types.PrefixEntry prefix,
+  ) throws (
+    1: NotRunningError notRunning,
+    2: UnknownNodeError unknown,
+    3: PrefixMutationError failed,
+  );
+
+  // Publish a withdrawal for this synthetic node's exact prefix and area.
+  i64 withdrawPrefix(
+    1: string nodeName,
+    2: string area,
+    3: Network.IpPrefix prefix,
+  ) throws (
+    1: NotRunningError notRunning,
+    2: UnknownNodeError unknown,
+    3: PrefixMutationError failed,
+  );
 
   void downNode(1: string nodeName) throws (
     1: NotRunningError notRunning,

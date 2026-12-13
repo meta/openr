@@ -41,6 +41,14 @@ class ScaleTestServerHandler
   void sync_stopTest() override;
   void sync_getTestStatus(thrift::TestStatus& out) override;
   void sync_listNodes(std::vector<std::string>& out) override;
+  int64_t sync_advertisePrefix(
+      std::unique_ptr<std::string> nodeName,
+      std::unique_ptr<std::string> area,
+      std::unique_ptr<thrift::PrefixEntry> prefix) override;
+  int64_t sync_withdrawPrefix(
+      std::unique_ptr<std::string> nodeName,
+      std::unique_ptr<std::string> area,
+      std::unique_ptr<thrift::IpPrefix> prefix) override;
   void sync_downNode(std::unique_ptr<std::string> nodeName) override;
   void sync_upNode(std::unique_ptr<std::string> nodeName) override;
   void sync_downLink(
