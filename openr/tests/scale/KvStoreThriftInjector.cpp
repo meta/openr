@@ -7,6 +7,8 @@
 
 #include <openr/tests/scale/KvStoreThriftInjector.h>
 
+#include <algorithm>
+
 #include <fmt/format.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/logging/xlog.h>
@@ -181,10 +183,10 @@ KvStoreThriftInjector::createFakeKeyValues(
   return keyValues;
 }
 
-std::map<std::string, thrift::KeyVals>
+KvStoreThriftInjector::KeyValsByArea
 KvStoreThriftInjector::buildKeyValsByArea(
     const Topology& topology, int32_t numFakeKeysPerNode) {
-  std::map<std::string, thrift::KeyVals> byArea;
+  auto byArea = buildFakeKeyValsByArea(topology, numFakeKeysPerNode, 1);
 
   for (const auto& [nodeName, router] : topology.routers) {
     auto [key, value] = createAdjKeyValue(router, topology);
@@ -198,16 +200,38 @@ KvStoreThriftInjector::buildKeyValsByArea(
     }
   }
 
-  if (numFakeKeysPerNode > 0) {
-    for (const auto& [nodeName, router] : topology.routers) {
-      auto fakeKvs = createFakeKeyValues(router, numFakeKeysPerNode);
-      for (auto& [key, value] : fakeKvs) {
-        byArea[router.area].emplace(std::move(key), std::move(value));
-      }
-    }
+  return byArea;
+}
+
+KvStoreThriftInjector::KeyValsByArea
+KvStoreThriftInjector::buildFakeKeyValsByArea(
+    const Topology& topology, int32_t numFakeKeysPerNode, int64_t version) {
+  if (numFakeKeysPerNode <= 0) {
+    return {};
   }
 
+  KeyValsByArea byArea;
+  for (const auto& [_, router] : topology.routers) {
+    auto& values = byArea[router.area];
+    for (auto& [key, value] :
+         createFakeKeyValues(router, numFakeKeysPerNode, version)) {
+      values.emplace(std::move(key), std::move(value));
+    }
+  }
   return byArea;
+}
+
+void
+KvStoreThriftInjector::retainConfiguredAreas(
+    KeyValsByArea& keyValsByArea, const std::vector<std::string>& areas) {
+  if (areas.size() < 2) {
+    return;
+  }
+  // The DUT's placeholder router can generate fake keys for the default area.
+  // Only the explicitly configured areas belong to a multi-area run.
+  std::erase_if(keyValsByArea, [&](const auto& entry) {
+    return std::find(areas.begin(), areas.end(), entry.first) == areas.end();
+  });
 }
 
 thrift::KeyVals

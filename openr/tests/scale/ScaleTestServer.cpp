@@ -301,6 +301,21 @@ getIfLinkLocalAddrs(const std::string& ifName) {
   return result;
 }
 
+void
+publishKeyVals(
+    const openr::KvStoreThriftInjector::KeyValsByArea& keyValsByArea,
+    openr::KvStoreThriftInjector* injector,
+    openr::FakeKvStoreManager* kvManager) {
+  for (const auto& [area, keyVals] : keyValsByArea) {
+    if (injector && injector->isConnected()) {
+      injector->injectKeyVals(keyVals, area);
+    }
+    if (kvManager) {
+      kvManager->propagateKeyUpdates(keyVals, area);
+    }
+  }
+}
+
 /*
  * Process an interactive command (down/up).
  *
@@ -317,6 +332,7 @@ processCommand(
     openr::FakeKvStoreManager* kvManager,
     openr::KvStoreThriftInjector* injector,
     const openr::Topology& topology,
+    const std::string& dutNodeName,
     std::set<std::string>& downedNodes,
     int64_t& cmdVersion) {
   std::istringstream iss(line);
@@ -324,6 +340,11 @@ processCommand(
   iss >> cmd >> nodeName;
 
   if (cmd.empty()) {
+    return;
+  }
+
+  if (nodeName == dutNodeName) {
+    XLOG(ERR, "Cannot manipulate the DUT directly");
     return;
   }
 
@@ -352,11 +373,12 @@ processCommand(
     /*
      * Remove the downed node's own adj DB.
      */
+    const auto& downedRouter = topology.getRouter(nodeName);
     if (kvManager) {
-      kvManager->simulateNodeRemoval(nodeName);
+      kvManager->simulateNodeRemoval(nodeName, cmdVersion, downedRouter.area);
     }
     if (injector && injector->isConnected()) {
-      injector->removeNode(nodeName, cmdVersion);
+      injector->removeNode(nodeName, cmdVersion, downedRouter.area);
     }
     XLOGF(INFO, "[CMD] KvStore: removed adj:{}", nodeName);
 
@@ -365,31 +387,20 @@ processCommand(
      * their adjacency to it. In reality, those neighbors would
      * detect the link failure and update their own adj DBs.
      */
-    const auto& downedRouter = topology.getRouter(nodeName);
-    openr::thrift::KeyVals neighborKeyVals;
+    openr::KvStoreThriftInjector::KeyValsByArea keyValsByArea;
     for (const auto& adj : downedRouter.adjacencies) {
-      if (topology.routers.count(adj.remoteRouterName) == 0) {
+      if (adj.remoteRouterName == dutNodeName ||
+          topology.routers.count(adj.remoteRouterName) == 0) {
         continue;
       }
+      const auto& neighbor = topology.getRouter(adj.remoteRouterName);
       ++cmdVersion;
       auto [key, value] =
           openr::KvStoreDataBuilder::buildAdjKeyValueWithLinkDown(
-              topology.getRouter(adj.remoteRouterName),
-              topology,
-              nodeName,
-              cmdVersion);
-      if (kvManager) {
-        kvManager->propagateKeyUpdate(key, value);
-      }
-      neighborKeyVals.emplace(std::move(key), std::move(value));
+              neighbor, topology, nodeName, cmdVersion);
+      keyValsByArea[neighbor.area].emplace(std::move(key), std::move(value));
     }
-    if (injector && injector->isConnected() && !neighborKeyVals.empty()) {
-      injector->injectKeyVals(neighborKeyVals);
-      XLOGF(
-          INFO,
-          "[CMD] KvStore: updated {} neighbor adj DBs",
-          neighborKeyVals.size());
-    }
+    publishKeyVals(keyValsByArea, injector, kvManager);
 
     downedNodes.insert(nodeName);
     XLOGF(INFO, "[CMD] {} is now DOWN", nodeName);
@@ -414,40 +425,31 @@ processCommand(
     /*
      * Restore the downed node's full adj DB.
      */
-    openr::thrift::KeyVals allKeyVals;
+    const auto& recoveredRouter = topology.getRouter(nodeName);
+    openr::KvStoreThriftInjector::KeyValsByArea keyValsByArea;
     {
       auto [key, value] = openr::KvStoreDataBuilder::buildAdjKeyValue(
-          topology.getRouter(nodeName), topology, cmdVersion);
-      if (kvManager) {
-        kvManager->propagateKeyUpdate(key, value);
-      }
-      allKeyVals.emplace(std::move(key), std::move(value));
+          recoveredRouter, topology, cmdVersion);
+      keyValsByArea[recoveredRouter.area].emplace(
+          std::move(key), std::move(value));
     }
     XLOGF(INFO, "[CMD] KvStore: restored adj:{}", nodeName);
 
     /*
      * Restore adj DBs of all neighbors to include the recovered node.
      */
-    const auto& recoveredRouter = topology.getRouter(nodeName);
     for (const auto& adj : recoveredRouter.adjacencies) {
-      if (topology.routers.count(adj.remoteRouterName) == 0) {
+      if (adj.remoteRouterName == dutNodeName ||
+          topology.routers.count(adj.remoteRouterName) == 0) {
         continue;
       }
+      const auto& neighbor = topology.getRouter(adj.remoteRouterName);
       ++cmdVersion;
       auto [key, value] = openr::KvStoreDataBuilder::buildAdjKeyValue(
-          topology.getRouter(adj.remoteRouterName), topology, cmdVersion);
-      if (kvManager) {
-        kvManager->propagateKeyUpdate(key, value);
-      }
-      allKeyVals.emplace(std::move(key), std::move(value));
+          neighbor, topology, cmdVersion);
+      keyValsByArea[neighbor.area].emplace(std::move(key), std::move(value));
     }
-    if (injector && injector->isConnected()) {
-      injector->injectKeyVals(allKeyVals);
-      XLOGF(
-          INFO,
-          "[CMD] KvStore: updated {} adj DBs (node + neighbors)",
-          allKeyVals.size());
-    }
+    publishKeyVals(keyValsByArea, injector, kvManager);
 
     downedNodes.erase(nodeName);
     XLOGF(INFO, "[CMD] {} is now UP", nodeName);
@@ -989,6 +991,7 @@ main(int argc, char** argv) {
        */
       auto byArea = openr::KvStoreThriftInjector::buildKeyValsByArea(
           topology, FLAGS_num_fake_keys_per_node);
+      openr::KvStoreThriftInjector::retainConfiguredAreas(byArea, areas);
       for (auto& [area, keyVals] : byArea) {
         keyVals.erase(dutAdjKey);
         keysInjected += injector.injectKeyVals(keyVals, area);
@@ -1105,6 +1108,7 @@ main(int argc, char** argv) {
             kvManager.get(),
             &injector,
             topology,
+            dutNodeName,
             downedNodes,
             cmdVersion);
         pending.pop();
@@ -1130,28 +1134,13 @@ main(int argc, char** argv) {
       lastFakeKeyBumpTime = elapsed;
       ++fakeKeyVersion;
 
-      openr::thrift::KeyVals fakeKeyVals;
-      for (const auto& [nodeName, router] : topology.routers) {
-        auto fakeKvs = openr::KvStoreThriftInjector::createFakeKeyValues(
-            router, FLAGS_num_fake_keys_per_node, fakeKeyVersion);
-        for (auto& [key, value] : fakeKvs) {
-          fakeKeyVals.emplace(std::move(key), std::move(value));
-        }
-      }
-
-      if (injector.isConnected()) {
-        injector.injectKeyVals(fakeKeyVals);
-      }
-
-      if (kvManager) {
-        kvManager->propagateKeyUpdates(fakeKeyVals);
-      }
+      auto keyValsByArea = openr::KvStoreThriftInjector::buildFakeKeyValsByArea(
+          topology, FLAGS_num_fake_keys_per_node, fakeKeyVersion);
+      openr::KvStoreThriftInjector::retainConfiguredAreas(keyValsByArea, areas);
+      publishKeyVals(keyValsByArea, &injector, kvManager.get());
 
       XLOGF(
-          INFO,
-          "[SCALE-TEST] Bumped fake key versions to {} ({} keys)",
-          fakeKeyVersion,
-          fakeKeyVals.size());
+          INFO, "[SCALE-TEST] Bumped fake key versions to {}", fakeKeyVersion);
     }
 
     /*

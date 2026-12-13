@@ -562,6 +562,9 @@ Session::injectInitialTopology() {
        */
       auto keyValsByArea = KvStoreThriftInjector::buildKeyValsByArea(
           topology_, config_.injection()->numFakeKeysPerNode().value_or(0));
+      if (const auto areas = config_.topology()->areas(); areas.has_value()) {
+        KvStoreThriftInjector::retainConfiguredAreas(keyValsByArea, *areas);
+      }
       /*
        * LinkMonitor owns adj:<dut> on the real DUT; drop it from every area
        * bucket so the test side never conflicts with the DUT's own writes.
@@ -690,11 +693,12 @@ Session::downNode(const std::string& name) {
    * two would run on separate version streams and a later removal could lose
    * KvStore version arbitration on repeated down/up flaps.
    */
+  const auto& downedRouter = topology_.getRouter(name);
   if (kvManager_) {
-    kvManager_->simulateNodeRemoval(name, removeVersion);
+    kvManager_->simulateNodeRemoval(name, removeVersion, downedRouter.area);
   }
   if (injector_ && injector_->isConnected()) {
-    injector_->removeNode(name, removeVersion);
+    injector_->removeNode(name, removeVersion, downedRouter.area);
   }
   XLOGF(INFO, "[CMD] KvStore: removed adj:{}", name);
 
@@ -703,8 +707,7 @@ Session::downNode(const std::string& name) {
    * adjacency to it. In reality, those neighbors would detect the link
    * failure and update their own adj DBs.
    */
-  const auto& downedRouter = topology_.getRouter(name);
-  thrift::KeyVals neighborKeyVals;
+  KeyValsByArea keyValsByArea;
   for (const auto& adj : downedRouter.adjacencies) {
     if (topology_.routers.count(adj.remoteRouterName) == 0) {
       continue;
@@ -720,20 +723,13 @@ Session::downNode(const std::string& name) {
      */
     auto omit = downedNeighborsOf(downedLinks_, adj.remoteRouterName);
     omit.insert(name);
+    const auto& neighbor = topology_.getRouter(adj.remoteRouterName);
     auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        topology_.getRouter(adj.remoteRouterName), topology_, omit, v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    neighborKeyVals.emplace(std::move(key), std::move(value));
+        neighbor, topology_, omit, v);
+    keyValsByArea[neighbor.area].emplace(std::move(key), std::move(value));
   }
-  if (injector_ && injector_->isConnected() && !neighborKeyVals.empty()) {
-    injector_->injectKeyVals(neighborKeyVals);
-    XLOGF(
-        INFO,
-        "[CMD] KvStore: updated {} neighbor adj DBs",
-        neighborKeyVals.size());
-  }
+  propagateKeyVals(keyValsByArea);
+  injectKeyVals(keyValsByArea);
 
   downedNodes_.insert(name);
   XLOGF(INFO, "[CMD] {} is now DOWN", name);
@@ -777,18 +773,16 @@ Session::upNode(const std::string& name) {
   const std::set<std::string> stillDownNeighbors =
       downedNeighborsOf(downedLinks_, name);
 
-  thrift::KeyVals allKeyVals;
+  const auto& recoveredRouter = topology_.getRouter(name);
+  KeyValsByArea keyValsByArea;
   {
     const int64_t v = cmdVersion_.fetch_add(1) + 1;
     auto [key, value] = stillDownNeighbors.empty()
-        ? KvStoreDataBuilder::buildAdjKeyValue(
-              topology_.getRouter(name), topology_, v)
+        ? KvStoreDataBuilder::buildAdjKeyValue(recoveredRouter, topology_, v)
         : KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-              topology_.getRouter(name), topology_, stillDownNeighbors, v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    allKeyVals.emplace(std::move(key), std::move(value));
+              recoveredRouter, topology_, stillDownNeighbors, v);
+    keyValsByArea[recoveredRouter.area].emplace(
+        std::move(key), std::move(value));
   }
   XLOGF(INFO, "[CMD] KvStore: restored adj:{}", name);
 
@@ -797,7 +791,6 @@ Session::upNode(const std::string& name) {
    * keeping every neighbor's own still-downed links omitted (including the link
    * back to `name` if it is itself still operator-downed).
    */
-  const auto& recoveredRouter = topology_.getRouter(name);
   for (const auto& adj : recoveredRouter.adjacencies) {
     if (topology_.routers.count(adj.remoteRouterName) == 0) {
       continue;
@@ -812,23 +805,16 @@ Session::upNode(const std::string& name) {
      * link to `name` would silently resurrect the neighbor's other downed
      * links.
      */
+    const auto& neighbor = topology_.getRouter(adj.remoteRouterName);
     auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        topology_.getRouter(adj.remoteRouterName),
+        neighbor,
         topology_,
         downedNeighborsOf(downedLinks_, adj.remoteRouterName),
         v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    allKeyVals.emplace(std::move(key), std::move(value));
+    keyValsByArea[neighbor.area].emplace(std::move(key), std::move(value));
   }
-  if (injector_ && injector_->isConnected()) {
-    injector_->injectKeyVals(allKeyVals);
-    XLOGF(
-        INFO,
-        "[CMD] KvStore: updated {} adj DBs (node + neighbors)",
-        allKeyVals.size());
-  }
+  propagateKeyVals(keyValsByArea);
+  injectKeyVals(keyValsByArea);
 
   /*
    * downedLinks_ entries incident on this node are intentionally NOT cleared:
@@ -894,43 +880,23 @@ Session::downLink(const std::string& a, const std::string& b) {
    * fetch_add returns the prior value; +1 gives the post-increment value,
    * matching the monotonic semantics used by downNode/upNode.
    */
+  const auto& routerA = topology_.getRouter(a);
+  const auto& routerB = topology_.getRouter(b);
   const int64_t vA = cmdVersion_.fetch_add(1) + 1;
   const int64_t vB = cmdVersion_.fetch_add(1) + 1;
   auto keyA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      topology_.getRouter(a),
-      topology_,
-      downedNeighborsOf(downedLinks_, a),
-      vA);
+      routerA, topology_, downedNeighborsOf(downedLinks_, a), vA);
   auto keyB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      topology_.getRouter(b),
-      topology_,
-      downedNeighborsOf(downedLinks_, b),
-      vB);
+      routerB, topology_, downedNeighborsOf(downedLinks_, b), vB);
 
   try {
-    thrift::KeyVals kv;
-    kv.emplace(keyA.first, keyA.second);
-    kv.emplace(keyB.first, keyB.second);
-    if (injector_ && injector_->isConnected()) {
-      const size_t injected = injector_->injectKeyVals(kv);
-      if (injected != kv.size()) {
-        /*
-         * injectKeyVals() returns a short count (it does not throw) on
-         * disconnect / RPC failure. Turn a short write into a hard failure so a
-         * half-applied, asymmetric link state on the DUT is never reported as
-         * success. Caught below to trigger rollback.
-         */
-        throw std::runtime_error(
-            fmt::format(
-                "downLink injection incomplete: {} of {} keys written to DUT",
-                injected,
-                kv.size()));
-      }
-    }
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(keyA.first, keyA.second);
-      kvManager_->propagateKeyUpdate(keyB.first, keyB.second);
-    }
+    KeyValsByArea keyValsByArea;
+    keyValsByArea[routerA.area].emplace(
+        std::move(keyA.first), std::move(keyA.second));
+    keyValsByArea[routerB.area].emplace(
+        std::move(keyB.first), std::move(keyB.second));
+    injectAllOrThrow(keyValsByArea, "downLink");
+    propagateKeyVals(keyValsByArea);
     XLOGF(INFO, "[CMD] Link {}<->{} is now DOWN", a, b);
   } catch (...) {
     /*
@@ -949,25 +915,16 @@ Session::downLink(const std::string& a, const std::string& b) {
       const int64_t rvA = cmdVersion_.fetch_add(1) + 1;
       const int64_t rvB = cmdVersion_.fetch_add(1) + 1;
       auto rollbackA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          topology_.getRouter(a),
-          topology_,
-          downedNeighborsOf(downedLinks_, a),
-          rvA);
+          routerA, topology_, downedNeighborsOf(downedLinks_, a), rvA);
       auto rollbackB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          topology_.getRouter(b),
-          topology_,
-          downedNeighborsOf(downedLinks_, b),
-          rvB);
-      thrift::KeyVals rollbackKv;
-      rollbackKv.emplace(rollbackA.first, rollbackA.second);
-      rollbackKv.emplace(rollbackB.first, rollbackB.second);
-      if (injector_ && injector_->isConnected()) {
-        injector_->injectKeyVals(rollbackKv);
-      }
-      if (kvManager_) {
-        kvManager_->propagateKeyUpdate(rollbackA.first, rollbackA.second);
-        kvManager_->propagateKeyUpdate(rollbackB.first, rollbackB.second);
-      }
+          routerB, topology_, downedNeighborsOf(downedLinks_, b), rvB);
+      KeyValsByArea rollback;
+      rollback[routerA.area].emplace(
+          std::move(rollbackA.first), std::move(rollbackA.second));
+      rollback[routerB.area].emplace(
+          std::move(rollbackB.first), std::move(rollbackB.second));
+      injectKeyVals(rollback);
+      propagateKeyVals(rollback);
     } catch (...) {
       // Swallow rollback failures.
     }
@@ -1028,36 +985,23 @@ Session::upLink(const std::string& a, const std::string& b) {
    * fetch_add returns the prior value; +1 gives the post-increment value,
    * matching the monotonic semantics used by downNode/upNode.
    */
+  const auto& routerA = topology_.getRouter(a);
+  const auto& routerB = topology_.getRouter(b);
   const int64_t vA = cmdVersion_.fetch_add(1) + 1;
   const int64_t vB = cmdVersion_.fetch_add(1) + 1;
   auto keyA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      topology_.getRouter(a), topology_, aStillDown, vA);
+      routerA, topology_, aStillDown, vA);
   auto keyB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      topology_.getRouter(b), topology_, bStillDown, vB);
+      routerB, topology_, bStillDown, vB);
 
-  thrift::KeyVals kv;
-  kv.emplace(keyA.first, keyA.second);
-  kv.emplace(keyB.first, keyB.second);
   try {
-    if (injector_ && injector_->isConnected()) {
-      const size_t injected = injector_->injectKeyVals(kv);
-      if (injected != kv.size()) {
-        /*
-         * Short write (injectKeyVals does not throw on RPC failure). Fail
-         * loudly so a partially-restored link is not reported as up; caught
-         * below to re-assert a consistent down state.
-         */
-        throw std::runtime_error(
-            fmt::format(
-                "upLink injection incomplete: {} of {} keys written to DUT",
-                injected,
-                kv.size()));
-      }
-    }
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(keyA.first, keyA.second);
-      kvManager_->propagateKeyUpdate(keyB.first, keyB.second);
-    }
+    KeyValsByArea keyValsByArea;
+    keyValsByArea[routerA.area].emplace(
+        std::move(keyA.first), std::move(keyA.second));
+    keyValsByArea[routerB.area].emplace(
+        std::move(keyB.first), std::move(keyB.second));
+    injectAllOrThrow(keyValsByArea, "upLink");
+    propagateKeyVals(keyValsByArea);
     // Erase from downedLinks_ only after a successful push.
     downedLinks_.erase(link);
     XLOGF(INFO, "[CMD] Link {}<->{} is now UP", a, b);
@@ -1075,25 +1019,16 @@ Session::upLink(const std::string& a, const std::string& b) {
       const int64_t rvA = cmdVersion_.fetch_add(1) + 1;
       const int64_t rvB = cmdVersion_.fetch_add(1) + 1;
       auto downA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          topology_.getRouter(a),
-          topology_,
-          downedNeighborsOf(downedLinks_, a),
-          rvA);
+          routerA, topology_, downedNeighborsOf(downedLinks_, a), rvA);
       auto downB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          topology_.getRouter(b),
-          topology_,
-          downedNeighborsOf(downedLinks_, b),
-          rvB);
-      thrift::KeyVals rollbackKv;
-      rollbackKv.emplace(downA.first, downA.second);
-      rollbackKv.emplace(downB.first, downB.second);
-      if (injector_ && injector_->isConnected()) {
-        injector_->injectKeyVals(rollbackKv);
-      }
-      if (kvManager_) {
-        kvManager_->propagateKeyUpdate(downA.first, downA.second);
-        kvManager_->propagateKeyUpdate(downB.first, downB.second);
-      }
+          routerB, topology_, downedNeighborsOf(downedLinks_, b), rvB);
+      KeyValsByArea rollback;
+      rollback[routerA.area].emplace(
+          std::move(downA.first), std::move(downA.second));
+      rollback[routerB.area].emplace(
+          std::move(downB.first), std::move(downB.second));
+      injectKeyVals(rollback);
+      propagateKeyVals(rollback);
     } catch (...) {
       // Swallow rollback failures.
     }
@@ -1115,24 +1050,41 @@ Session::omitSetFor(const std::string& node) const {
 }
 
 void
-Session::injectAllOrThrow(const thrift::KeyVals& kv, const char* op) {
-  if (!injector_ || !injector_->isConnected() || kv.empty()) {
+Session::propagateKeyVals(const KeyValsByArea& keyValsByArea) {
+  if (!kvManager_) {
     return;
   }
-  const size_t injected = injector_->injectKeyVals(kv);
-  if (injected != kv.size()) {
-    /*
-     * Short write (injectKeyVals does not throw on RPC failure). Surface it so
-     * a partial bulk write to the DUT is never reported to the operator as
-     * success. No rollback for bulk: recover with stopTest + startTest.
-     */
-    throw std::runtime_error(
-        fmt::format(
-            "{} injection incomplete: {} of {} keys written to DUT "
-            "(no rollback; recover with stopTest + startTest)",
-            op,
-            injected,
-            kv.size()));
+  for (const auto& [area, keyVals] : keyValsByArea) {
+    kvManager_->propagateKeyUpdates(keyVals, area);
+  }
+}
+
+void
+Session::injectKeyVals(const KeyValsByArea& keyValsByArea) {
+  if (!injector_ || !injector_->isConnected()) {
+    return;
+  }
+  for (const auto& [area, keyVals] : keyValsByArea) {
+    injector_->injectKeyVals(keyVals, area);
+  }
+}
+
+void
+Session::injectAllOrThrow(const KeyValsByArea& keyValsByArea, const char* op) {
+  if (!injector_ || !injector_->isConnected()) {
+    return;
+  }
+  for (const auto& [area, keyVals] : keyValsByArea) {
+    const size_t injected = injector_->injectKeyVals(keyVals, area);
+    if (injected != keyVals.size()) {
+      throw std::runtime_error(
+          fmt::format(
+              "{} injection incomplete in area '{}': {} of {} keys written to DUT",
+              op,
+              area,
+              injected,
+              keyVals.size()));
+    }
   }
 }
 
@@ -1183,11 +1135,12 @@ Session::downNodes(const std::vector<std::string>& names) {
   // Remove each downed node's own adj DB from both sinks.
   for (const auto& name : batch) {
     const int64_t v = cmdVersion_.fetch_add(1) + 1;
+    const auto& area = topology_.getRouter(name).area;
     if (kvManager_) {
-      kvManager_->simulateNodeRemoval(name, v);
+      kvManager_->simulateNodeRemoval(name, v, area);
     }
     if (injector_ && injector_->isConnected()) {
-      injector_->removeNode(name, v);
+      injector_->removeNode(name, v, area);
     }
   }
   /*
@@ -1205,22 +1158,21 @@ Session::downNodes(const std::vector<std::string>& names) {
       affected.insert(nbr);
     }
   }
-  thrift::KeyVals kv;
+  KeyValsByArea keyValsByArea;
   for (const auto& nbr : affected) {
+    const auto& router = topology_.getRouter(nbr);
     const int64_t v = cmdVersion_.fetch_add(1) + 1;
     auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        topology_.getRouter(nbr), topology_, omitSetFor(nbr), v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    kv.emplace(std::move(key), std::move(value));
+        router, topology_, omitSetFor(nbr), v);
+    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
   }
-  injectAllOrThrow(kv, "downNodes");
+  propagateKeyVals(keyValsByArea);
+  injectAllOrThrow(keyValsByArea, "downNodes");
   XLOGF(
       INFO,
       "[CMD] {} nodes now DOWN ({} neighbor adj DBs updated)",
       batch.size(),
-      kv.size());
+      affected.size());
 }
 
 void
@@ -1277,26 +1229,24 @@ Session::upNodes(const std::vector<std::string>& names) {
       toBuild.insert(nbr);
     }
   }
-  thrift::KeyVals kv;
+  KeyValsByArea keyValsByArea;
   for (const auto& node : toBuild) {
+    const auto& router = topology_.getRouter(node);
     const int64_t v = cmdVersion_.fetch_add(1) + 1;
     auto omit = omitSetFor(node);
     auto [key, value] = omit.empty()
-        ? KvStoreDataBuilder::buildAdjKeyValue(
-              topology_.getRouter(node), topology_, v)
+        ? KvStoreDataBuilder::buildAdjKeyValue(router, topology_, v)
         : KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-              topology_.getRouter(node), topology_, omit, v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    kv.emplace(std::move(key), std::move(value));
+              router, topology_, omit, v);
+    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
   }
-  injectAllOrThrow(kv, "upNodes");
+  propagateKeyVals(keyValsByArea);
+  injectAllOrThrow(keyValsByArea, "upNodes");
   XLOGF(
       INFO,
       "[CMD] {} nodes now UP ({} adj DBs updated)",
       batch.size(),
-      kv.size());
+      toBuild.size());
 }
 
 void
@@ -1353,22 +1303,21 @@ Session::downLinks(const std::vector<thrift::LinkRef>& links) {
    * Endpoints are all up (validated), so each gets rebuilt once against the
    * final downed-link state and injected as a single wave.
    */
-  thrift::KeyVals kv;
+  KeyValsByArea keyValsByArea;
   for (const auto& node : endpoints) {
+    const auto& router = topology_.getRouter(node);
     const int64_t v = cmdVersion_.fetch_add(1) + 1;
     auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        topology_.getRouter(node), topology_, omitSetFor(node), v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    kv.emplace(std::move(key), std::move(value));
+        router, topology_, omitSetFor(node), v);
+    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
   }
-  injectAllOrThrow(kv, "downLinks");
+  propagateKeyVals(keyValsByArea);
+  injectAllOrThrow(keyValsByArea, "downLinks");
   XLOGF(
       INFO,
       "[CMD] {} links now DOWN ({} adj DBs updated)",
       batch.size(),
-      kv.size());
+      endpoints.size());
 }
 
 void
@@ -1427,26 +1376,24 @@ Session::upLinks(const std::vector<thrift::LinkRef>& links) {
    * All endpoints are up; rebuild each once against the post-restore state
    * (other still-downed links/nodes incident on an endpoint stay omitted).
    */
-  thrift::KeyVals kv;
+  KeyValsByArea keyValsByArea;
   for (const auto& node : endpoints) {
+    const auto& router = topology_.getRouter(node);
     const int64_t v = cmdVersion_.fetch_add(1) + 1;
     auto omit = omitSetFor(node);
     auto [key, value] = omit.empty()
-        ? KvStoreDataBuilder::buildAdjKeyValue(
-              topology_.getRouter(node), topology_, v)
+        ? KvStoreDataBuilder::buildAdjKeyValue(router, topology_, v)
         : KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-              topology_.getRouter(node), topology_, omit, v);
-    if (kvManager_) {
-      kvManager_->propagateKeyUpdate(key, value);
-    }
-    kv.emplace(std::move(key), std::move(value));
+              router, topology_, omit, v);
+    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
   }
-  injectAllOrThrow(kv, "upLinks");
+  propagateKeyVals(keyValsByArea);
+  injectAllOrThrow(keyValsByArea, "upLinks");
   XLOGF(
       INFO,
       "[CMD] {} links now UP ({} adj DBs updated)",
       batch.size(),
-      kv.size());
+      endpoints.size());
 }
 
 void
@@ -1682,27 +1629,6 @@ Session::verifyRoutes() const {
   rc.mplsRoutes() = static_cast<int64_t>(routeDb.mplsRoutes()->size());
   return rc;
 }
-thrift::KeyVals
-Session::buildFakeKeyVals(int64_t version) const {
-  const int32_t numFakeKeys =
-      config_.injection()->numFakeKeysPerNode().value_or(0);
-  thrift::KeyVals out;
-  if (numFakeKeys <= 0) {
-    return out;
-  }
-  /*
-   * topology_ is written exactly once during start() and never again, so this
-   * read is safe lock-free (the scheduler thread and tests both call here).
-   */
-  for (const auto& [_, router] : topology_.routers) {
-    auto kvs = KvStoreThriftInjector::createFakeKeyValues(
-        router, numFakeKeys, version);
-    for (auto& [key, value] : kvs) {
-      out.emplace(std::move(key), std::move(value));
-    }
-  }
-  return out;
-}
 void
 Session::maybeStartFakeKeyBump() {
   const int32_t numFakeKeys =
@@ -1751,7 +1677,11 @@ Session::bumpFakeKeys() {
    * so we intentionally bump ALL routers regardless of downed state — matching
    * the legacy behavior.
    */
-  auto fakeKeyVals = buildFakeKeyVals(version);
+  auto keyValsByArea = KvStoreThriftInjector::buildFakeKeyValsByArea(
+      topology_, numFakeKeys, version);
+  if (const auto areas = config_.topology()->areas(); areas.has_value()) {
+    KvStoreThriftInjector::retainConfiguredAreas(keyValsByArea, *areas);
+  }
 
   /*
    * Push to BOTH sinks so their versions stay aligned. Hold mutationMutex_
@@ -1760,17 +1690,9 @@ Session::bumpFakeKeys() {
    * not be used concurrently from two threads.
    */
   std::lock_guard<std::mutex> g(mutationMutex_);
-  if (injector_ && injector_->isConnected()) {
-    injector_->injectKeyVals(fakeKeyVals);
-  }
-  if (kvManager_) {
-    kvManager_->propagateKeyUpdates(fakeKeyVals);
-  }
-  XLOGF(
-      INFO,
-      "[bump] fake key versions -> {} ({} keys)",
-      version,
-      fakeKeyVals.size());
+  injectKeyVals(keyValsByArea);
+  propagateKeyVals(keyValsByArea);
+  XLOGF(INFO, "[bump] fake key versions -> {}", version);
 }
 
 } // namespace openr

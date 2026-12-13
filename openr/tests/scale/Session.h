@@ -118,14 +118,6 @@ class Session {
     return dutNodeName_;
   }
   /*
-   * Builds the per-router fake-key KeyVals at the given version (the payload
-   * the periodic bump pushes to both sinks). Empty when numFakeKeysPerNode is
-   * unset / <= 0. Reads topology_ lock-free (immutable after start()). Used by
-   * bumpFakeKeys(); exposed so tests can assert the key set without sinks.
-   */
-  thrift::KeyVals buildFakeKeyVals(int64_t version) const;
-
-  /*
    * Test hook: invoked once each background flap worker finishes (all cycles or
    * abort), so tests can wait on a baton/future instead of sleep-polling for
    * the async flap. No-op in production (unset).
@@ -162,14 +154,11 @@ class Session {
    */
   std::set<std::string> omitSetFor(const std::string& node) const;
 
-  /*
-   * Inject `kv` into the DUT and throw if the write was partial. injectKeyVals
-   * returns a short count (it does NOT throw) on disconnect/RPC failure, so the
-   * bulk ops route their DUT write through this to avoid reporting a partial
-   * write as success. No rollback — a partial bulk write is recovered with
-   * stopTest + startTest (the connection is already broken when this fires).
-   */
-  void injectAllOrThrow(const thrift::KeyVals& kv, const char* op);
+  using KeyValsByArea = KvStoreThriftInjector::KeyValsByArea;
+
+  void propagateKeyVals(const KeyValsByArea& keyValsByArea);
+  void injectKeyVals(const KeyValsByArea& keyValsByArea);
+  void injectAllOrThrow(const KeyValsByArea& keyValsByArea, const char* op);
 
   const thrift::ScaleTestConfig config_;
   std::string dutNodeName_; // resolved during start() via injector_->connect()

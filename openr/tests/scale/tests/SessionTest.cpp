@@ -11,6 +11,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <openr/tests/scale/KvStoreThriftInjector.h>
 #include <openr/tests/scale/Session.h>
 #include <openr/tests/scale/tests/SessionTestUtil.h>
 
@@ -127,7 +128,10 @@ TEST(SessionTest, BuildFakeKeyValsVersionsAllRouters) {
   const auto& routers = s.topology().routers;
   ASSERT_FALSE(routers.empty());
 
-  auto kv = s.buildFakeKeyVals(/*version=*/7);
+  const auto byArea = KvStoreThriftInjector::buildFakeKeyValsByArea(
+      s.topology(), 3, /*version=*/7);
+  ASSERT_EQ(byArea.size(), 1);
+  const auto& kv = byArea.at("0");
   EXPECT_EQ(kv.size(), 3 * routers.size());
 
   /*
@@ -147,7 +151,10 @@ TEST(SessionTest, BuildFakeKeyValsEmptyWhenDisabled) {
   // numFakeKeysPerNode unset (MakeTestConfig default) -> bump is a no-op.
   auto cfg = test::MakeTestConfig();
   Session s(cfg, /*basePortOverride=*/0);
-  EXPECT_TRUE(s.buildFakeKeyVals(/*version=*/5).empty());
+  EXPECT_TRUE(
+      KvStoreThriftInjector::buildFakeKeyValsByArea(
+          s.topology(), 0, /*version=*/5)
+          .empty());
 }
 
 TEST(SessionTest, VerifyRoutesReturnsZeroWhenDutNotConnected) {

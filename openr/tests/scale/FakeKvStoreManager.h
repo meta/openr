@@ -141,22 +141,23 @@ class FakeKvStoreManager {
       const std::string& neighborName);
 
   /*
-   * Propagate a key-value update to ALL neighbor handlers.
-   * Simulates flooding convergence — every peer gets the update.
+   * Propagate a key-value update to neighbors in the given area.
    * The version in the provided value is used directly.
    */
-  void propagateKeyUpdate(const std::string& key, thrift::Value value);
+  void propagateKeyUpdate(
+      const std::string& key,
+      thrift::Value value,
+      const std::string& area = "0");
 
   /*
-   * Propagate multiple key-value updates to ALL neighbor handlers.
-   * Batch version of propagateKeyUpdate — more efficient for bulk updates
-   * (e.g., periodic fake key version bumps).
+   * Batch updates share one new store for peers sharing the same base.
    */
-  void propagateKeyUpdates(const thrift::KeyVals& keyVals);
+  void propagateKeyUpdates(
+      const thrift::KeyVals& keyVals, const std::string& area = "0");
 
   /*
    * Simulate a link flap: rebuild the adj DB for the affected router
-   * with the adjacency removed/restored, then propagate to all neighbors.
+   * with the adjacency removed/restored, then propagate within its area.
    *
    * @param routerName The router whose link flapped
    * @param adjName The neighbor that became unreachable/reachable
@@ -171,7 +172,7 @@ class FakeKvStoreManager {
 
   /*
    * Simulate node removal: inject an overloaded, empty adj DB
-   * for the node, propagated to all neighbors.
+   * for the node, propagated within its area.
    *
    * Pass an explicit `version` to keep the removal on the caller's monotonic
    * version stream (e.g. Session's cmdVersion_, which also versions the
@@ -181,11 +182,12 @@ class FakeKvStoreManager {
    */
   void simulateNodeRemoval(
       const std::string& routerName,
-      std::optional<int64_t> version = std::nullopt);
+      std::optional<int64_t> version = std::nullopt,
+      const std::string& area = "0");
 
   /*
    * Simulate node overload: set the overload bit on the router's
-   * adj DB and propagate to all neighbors.
+   * adj DB and propagate within its area.
    */
   void simulateNodeOverload(
       const std::string& routerName, const Topology& topology);

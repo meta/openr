@@ -7,8 +7,10 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <folly/io/async/EventBase.h>
 
@@ -178,8 +180,16 @@ class KvStoreThriftInjector {
    * grouped by `VirtualRouter::area`; a single-area topology yields one bucket.
    * Public for use by Session's bulk injection path.
    */
-  static std::map<std::string, thrift::KeyVals> buildKeyValsByArea(
+  using KeyValsByArea = std::map<std::string, thrift::KeyVals>;
+
+  static KeyValsByArea buildKeyValsByArea(
       const Topology& topology, int32_t numFakeKeysPerNode = 0);
+
+  static KeyValsByArea buildFakeKeyValsByArea(
+      const Topology& topology, int32_t numFakeKeysPerNode, int64_t version);
+
+  static void retainConfiguredAreas(
+      KeyValsByArea& keyValsByArea, const std::vector<std::string>& areas);
 
   /*
    * Build thrift::AdjacencyDatabase from VirtualRouter.

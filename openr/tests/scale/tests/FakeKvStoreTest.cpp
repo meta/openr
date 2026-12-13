@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <memory>
+
 #include <gtest/gtest.h>
 
 #include <fmt/format.h>
@@ -294,6 +296,34 @@ TEST_F(FakeKvStoreTest, ManagerPropagatesKeyToAllNeighbors) {
         << "Neighbor " << name << " missing propagated key";
     EXPECT_EQ(*it->second.version(), 42);
   }
+}
+
+TEST_F(FakeKvStoreTest, AreaUpdatesKeepStoresIsolatedAndShared) {
+  FakeKvStoreManager manager(0, 2);
+  const auto base = std::make_shared<const thrift::KeyVals>();
+  manager.addNeighbor("pod-1", base, "pod");
+  manager.addNeighbor("pod-2", base, "pod");
+  manager.addNeighbor("plane-1", base, "plane");
+  manager.addNeighbor("default-1", base);
+
+  thrift::Value value;
+  value.version() = 5;
+  value.originatorId() = "pod-1";
+  value.value() = "value";
+
+  manager.propagateKeyUpdate("one", value, "pod");
+  manager.propagateKeyUpdates({{"two", value}}, "pod");
+  manager.simulateNodeRemoval("pod-1", 6, "pod");
+
+  const auto pod = manager.getHandler("pod-1")->getSharedStore();
+  ASSERT_NE(pod, nullptr);
+  EXPECT_EQ(manager.getHandler("pod-2")->getSharedStore(), pod);
+  EXPECT_EQ(manager.getHandler("plane-1")->getSharedStore(), base);
+  EXPECT_EQ(manager.getHandler("default-1")->getSharedStore(), base);
+  EXPECT_EQ(pod->size(), 3);
+  EXPECT_EQ(pod->at("one"), value);
+  EXPECT_EQ(pod->at("two"), value);
+  EXPECT_EQ(*pod->at("adj:pod-1").version(), 6);
 }
 
 /*

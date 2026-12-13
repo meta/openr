@@ -81,4 +81,26 @@ TEST(KvStoreThriftInjectorTest, BuildKeyValsFlatIsUnionOfAreaBuckets) {
       ::testing::UnorderedElementsAre("adj:a", "adj:b", "adj:c", "adj:d"));
 }
 
+TEST(KvStoreThriftInjectorTest, FakeKeyRefreshUsesOnlyConfiguredAreas) {
+  auto topo = makeTwoAreaTopology();
+  topo.routers.emplace("dut", makeRouter("dut", 5, "0"));
+  topo.routerNames.push_back("dut");
+
+  auto writes = KvStoreThriftInjector::buildFakeKeyValsByArea(topo, 1, 7);
+  KvStoreThriftInjector::retainConfiguredAreas(writes, {"pod", "plane"});
+
+  ASSERT_EQ(writes.size(), 2);
+  EXPECT_THAT(
+      keysOf(writes.at("pod")),
+      ::testing::UnorderedElementsAre("fakekeys0:a", "fakekeys0:b"));
+  EXPECT_THAT(
+      keysOf(writes.at("plane")),
+      ::testing::UnorderedElementsAre("fakekeys0:c", "fakekeys0:d"));
+  for (const auto& [area, keys] : writes) {
+    for (const auto& [key, value] : keys) {
+      EXPECT_EQ(*value.version(), 7) << area << ":" << key;
+    }
+  }
+}
+
 } // namespace openr

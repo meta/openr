@@ -238,19 +238,22 @@ FakeKvStoreManager::getHandler(const std::string& neighborName) {
 
 void
 FakeKvStoreManager::propagateKeyUpdate(
-    const std::string& key, thrift::Value value) {
+    const std::string& key, thrift::Value value, const std::string& area) {
   XLOGF(
       INFO,
-      "[FAKE-KVSTORE-MGR] Propagating key '{}' (version={}) to {} neighbors",
+      "[FAKE-KVSTORE-MGR] Propagating key '{}' (version={}) in area '{}'",
       key,
       *value.version(),
-      servers_.size());
+      area);
 
   std::unordered_map<
       const thrift::KeyVals*,
       std::shared_ptr<const thrift::KeyVals>>
       sharedUpdates;
   for (auto& [name, ns] : servers_) {
+    if (ns.area != area) {
+      continue;
+    }
     auto currentShared = ns.handler->getSharedStore();
     if (currentShared) {
       auto it = sharedUpdates.find(currentShared.get());
@@ -267,18 +270,22 @@ FakeKvStoreManager::propagateKeyUpdate(
 }
 
 void
-FakeKvStoreManager::propagateKeyUpdates(const thrift::KeyVals& keyVals) {
+FakeKvStoreManager::propagateKeyUpdates(
+    const thrift::KeyVals& keyVals, const std::string& area) {
   XLOGF(
       INFO,
-      "[FAKE-KVSTORE-MGR] Propagating {} key updates to {} neighbors",
+      "[FAKE-KVSTORE-MGR] Propagating {} key updates in area '{}'",
       keyVals.size(),
-      servers_.size());
+      area);
 
   std::unordered_map<
       const thrift::KeyVals*,
       std::shared_ptr<const thrift::KeyVals>>
       sharedUpdates;
   for (auto& [name, ns] : servers_) {
+    if (ns.area != area) {
+      continue;
+    }
     auto currentShared = ns.handler->getSharedStore();
     if (currentShared) {
       auto it = sharedUpdates.find(currentShared.get());
@@ -332,21 +339,23 @@ FakeKvStoreManager::simulateLinkFlap(
         router, topology, adjName, version);
   }
 
-  propagateKeyUpdate(kv.first, std::move(kv.second));
+  propagateKeyUpdate(kv.first, std::move(kv.second), router.area);
 }
 
 void
 FakeKvStoreManager::simulateNodeRemoval(
-    const std::string& routerName, std::optional<int64_t> version) {
+    const std::string& routerName,
+    std::optional<int64_t> version,
+    const std::string& area) {
   XLOGF(INFO, "[FAKE-KVSTORE-MGR] Simulating node removal: {}", routerName);
 
   const int64_t v = version.has_value()
       ? *version
       : getNextVersion(fmt::format("adj:{}", routerName));
   auto [key, value] =
-      KvStoreDataBuilder::buildRemovedNodeAdjKeyValue(routerName, v);
+      KvStoreDataBuilder::buildRemovedNodeAdjKeyValue(routerName, v, area);
 
-  propagateKeyUpdate(key, std::move(value));
+  propagateKeyUpdate(key, std::move(value), area);
 }
 
 void
@@ -359,7 +368,7 @@ FakeKvStoreManager::simulateNodeOverload(
   auto [key, value] =
       KvStoreDataBuilder::buildOverloadedAdjKeyValue(router, topology, version);
 
-  propagateKeyUpdate(key, std::move(value));
+  propagateKeyUpdate(key, std::move(value), router.area);
 }
 
 void
