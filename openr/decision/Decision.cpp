@@ -815,7 +815,7 @@ Decision::readRibPolicy() {
                             .count();
   int64_t ttlDurationSec =
       storeTimeInSec + storeTtlDurationMs / 1000 - nowInSec;
-  if (ttlDurationSec < 0) {
+  if (ttlDurationSec <= 0) {
     XLOGF(
         INFO,
         "[Initialization] Skip loading expired rib policy file {}",
@@ -823,8 +823,10 @@ Decision::readRibPolicy() {
     return;
   }
 
-  ribPolicyThrift.ttl_secs() = ttlDurationSec;
+  const auto remaining = std::chrono::seconds{ttlDurationSec};
+  ribPolicyThrift.ttl_secs() = remaining.count();
   ribPolicy_ = std::make_unique<RibPolicy>(ribPolicyThrift);
+  ribPolicyTimer_->scheduleTimeout(remaining);
   XLOGF(
       INFO,
       "[Initialization] Read Rib policy successfully from {}, ttlDurationSec: "
