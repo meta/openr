@@ -299,6 +299,17 @@ OpenrE2eLab::resumePeerSpark(const std::string& name) {
 }
 
 void
+OpenrE2eLab::Impl::setPeerHoldAdjacency(const std::string& name, bool hold) {
+  requireStarted();
+  peer(name).synthetic->setHoldAdjacency(hold);
+}
+
+void
+OpenrE2eLab::setPeerHoldAdjacency(const std::string& name, bool hold) {
+  impl_->setPeerHoldAdjacency(name, hold);
+}
+
+void
 OpenrE2eLab::Impl::advertiseLocalPrefix(const std::string& cidr) {
   requireStarted();
   const std::vector<thrift::PrefixEntry> entries{

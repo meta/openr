@@ -88,6 +88,11 @@ class E2eSparkIo final : public MockSparkIo {
   }
 
   void
+  setHoldAdjacency(bool hold) {
+    holdAdjacency_.store(hold);
+  }
+
+  void
   sendPacket(
       int dstIfIndex,
       const folly::IPAddress& srcAddr,
@@ -97,7 +102,8 @@ class E2eSparkIo final : public MockSparkIo {
     if (state == Transmission::PAUSED) {
       return;
     }
-    if (state == Transmission::RUNNING && !sequenceBase_) {
+    const bool holdAdjacency = holdAdjacency_.load();
+    if (state == Transmission::RUNNING && !sequenceBase_ && !holdAdjacency) {
       MockSparkIo::sendPacket(dstIfIndex, srcAddr, packet, latency);
       return;
     }
@@ -128,6 +134,7 @@ class E2eSparkIo final : public MockSparkIo {
     } else if (auto heartbeat = message.heartbeatMsg()) {
       auto& payload = heartbeat.value();
       payload.seqNum() = senderSequence(*payload.seqNum(), state);
+      payload.holdAdjacency() = holdAdjacency;
     } else {
       MockSparkIo::sendPacket(dstIfIndex, srcAddr, packet, latency);
       return;
@@ -151,6 +158,7 @@ class E2eSparkIo final : public MockSparkIo {
 
   std::string transportIfName_;
   std::atomic<Transmission> transmission_{Transmission::RUNNING};
+  std::atomic<bool> holdAdjacency_{false};
   // SparkFaker serializes the sends under its neighbor lock.
   std::optional<int64_t> sequenceBase_;
   std::optional<thrift::SparkHelloPacket> resumeHello_;
@@ -293,6 +301,11 @@ class SyntheticPeer::Impl final {
   }
 
   void
+  setHoldAdjacency(bool hold) {
+    sparkIo_->setHoldAdjacency(hold);
+  }
+
+  void
   setOperational(bool operational) {
     if (!(operational ? sparkFaker_.recoverNeighbor(config_.peerName)
                       : sparkFaker_.failNeighbor(config_.peerName))) {
@@ -427,6 +440,11 @@ SyntheticPeer::beginGracefulRestart() {
 void
 SyntheticPeer::resumeSpark() {
   impl_->resumeSpark();
+}
+
+void
+SyntheticPeer::setHoldAdjacency(bool hold) {
+  impl_->setHoldAdjacency(hold);
 }
 
 void

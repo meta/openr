@@ -61,6 +61,8 @@ class OpenrE2eLab final {
   void setPeerState(const std::string& node, bool isUp);
   void beginPeerGracefulRestart(const std::string& peer);
   void resumePeerSpark(const std::string& peer);
+  // Set the hold bit on the synthetic peer's outgoing Spark heartbeats.
+  void setPeerHoldAdjacency(const std::string& peer, bool hold);
   // An empty state expects the neighbor to be absent.
   bool awaitNeighborState(
       const std::string& peer,
