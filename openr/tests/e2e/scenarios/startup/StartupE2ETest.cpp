@@ -307,5 +307,60 @@ TEST(StartupE2ETest, ReciprocalPeersProgramBothRoutesWithoutRepair) {
       expectInitialPublications(wire, kInitial, otherVersion));
 }
 
+TEST(StartupE2ETest, InitializationModeControlsSelfAdjacencyBarrier) {
+  constexpr char kDiscard[] = "2001:db8:33::/48";
+  for (const bool optimize : {false, true}) {
+    SCOPED_TRACE(optimize);
+    std::int32_t port{0};
+    const auto configure = [&](thrift::OpenrConfig& config) {
+      port = config.thrift_server()->kvstore_peer_port().value();
+      config.enable_init_optimization() = optimize;
+      config.adj_hold_time_s() = 40;
+      thrift::AreaConfig area;
+      area.area_id() = kArea;
+      area.include_interface_regexes() = {".*"};
+      area.neighbor_regexes() = {".*"};
+      config.areas() = {std::move(area)};
+      thrift::OriginatedPrefix discard;
+      discard.prefix() = kDiscard;
+      discard.install_to_fib() = true;
+      discard.minimum_supporting_routes() = 0;
+      config.originated_prefixes() = std::vector{std::move(discard)};
+    };
+    OpenrE2eLab lab{kDut, configure};
+    lab.startFibServiceObservation();
+    lab.start();
+    const auto sync = lab.awaitFibServiceCall(std::chrono::seconds{30});
+    ASSERT_TRUE(sync);
+    ASSERT_EQ("syncFib", sync->method);
+    ASSERT_TRUE(sync->accepted);
+    if (optimize) {
+      EXPECT_EQ(std::vector<std::string>{kDiscard}, sync->prefixes);
+      ASSERT_EQ(1, sync->routes.size());
+      EXPECT_TRUE(sync->routes.front().nextHops()->empty());
+      EXPECT_TRUE(
+          lab.awaitProgrammedRoute(kDiscard, {}, std::chrono::milliseconds{0}));
+    } else {
+      EXPECT_TRUE(sync->prefixes.empty());
+      EXPECT_TRUE(lab.awaitRouteAbsent(kDiscard, std::chrono::milliseconds{0}));
+    }
+
+    ASSERT_GT(port, 0);
+    KvStoreWire wire{port};
+    const auto adj = adjKey(kDut);
+    const auto adjacency = wire.read({adj});
+    ASSERT_EQ(optimize, adjacency.contains(adj));
+    if (optimize) {
+      ASSERT_TRUE(adjacency.at(adj).value());
+      apache::thrift::CompactSerializer serializer;
+      const auto db = readThriftObjStr<thrift::AdjacencyDatabase>(
+          *adjacency.at(adj).value(), serializer);
+      EXPECT_EQ(kDut, *db.thisNodeName());
+      EXPECT_EQ(kArea, *db.area());
+      EXPECT_TRUE(db.adjacencies()->empty());
+    }
+  }
+}
+
 } // namespace
 } // namespace openr::e2e
