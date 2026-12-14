@@ -64,6 +64,11 @@ class Session {
       const std::string& node,
       const std::string& area,
       const thrift::IpPrefix& prefix);
+  void seedFakePeerKey(const thrift::FakePeerKey& key, thrift::Value value);
+  void refreshFakePeerKey(
+      const thrift::FakePeerKey& key,
+      const thrift::FakePeerTtlRefresh& refresh);
+  void expireFakePeerKey(const thrift::FakePeerKey& key);
   void downNode(const std::string& name);
   void upNode(const std::string& name);
   void downLink(const std::string& a, const std::string& b);
@@ -141,6 +146,9 @@ class Session {
   void setFlapDoneCallbackForTest(std::function<void()> cb);
 
  private:
+  // Call while holding mutationMutex_.
+  std::shared_ptr<FakeKvStoreHandler> findFakePeerForKey(
+      const thrift::FakePeerKey& key);
   /*
    * start() phases, in order. Each performs one step of side-effecting init and
    * throws thrift::SetupError on failure.

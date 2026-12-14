@@ -26,6 +26,21 @@
 #include <fmt/format.h>
 
 namespace openr {
+namespace {
+
+thrift::FakePeerKeyError
+fakePeerKeyError(const thrift::FakePeerKey& key, const std::string& reason) {
+  thrift::FakePeerKeyError error;
+  error.message() = fmt::format(
+      "Fake peer '{}' in area '{}' key '{}': {}",
+      key.peerName().value(),
+      key.area().value(),
+      key.key().value(),
+      reason);
+  return error;
+}
+
+} // namespace
 
 namespace {
 
@@ -697,6 +712,48 @@ Session::publishPrefix(
         "Prefix mutation for {} in area '{}': {}", node, area, ex.what());
     throw error;
   }
+}
+
+std::shared_ptr<FakeKvStoreHandler>
+Session::findFakePeerForKey(const thrift::FakePeerKey& key) {
+  if (!kvManager_ || key.key()->empty()) {
+    throw fakePeerKeyError(key, "Expected a simulated peer and nonempty key");
+  }
+  auto peer = kvManager_->getHandler(key.peerName().value());
+  if (!peer || peer->getArea() != key.area().value()) {
+    throw fakePeerKeyError(key, "Peer is unavailable in this area");
+  }
+  return peer;
+}
+
+void
+Session::seedFakePeerKey(const thrift::FakePeerKey& key, thrift::Value value) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  auto peer = findFakePeerForKey(key);
+  try {
+    peer->seedKey(key.key().value(), std::move(value));
+  } catch (const std::invalid_argument& error) {
+    throw fakePeerKeyError(key, error.what());
+  }
+}
+
+void
+Session::refreshFakePeerKey(
+    const thrift::FakePeerKey& key, const thrift::FakePeerTtlRefresh& refresh) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  auto peer = findFakePeerForKey(key);
+  try {
+    peer->refreshKeyTtl(
+        key.key().value(), refresh.ttl().value(), refresh.ttlVersion().value());
+  } catch (const std::invalid_argument& error) {
+    throw fakePeerKeyError(key, error.what());
+  }
+}
+
+void
+Session::expireFakePeerKey(const thrift::FakePeerKey& key) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  findFakePeerForKey(key)->removeKey(key.key().value());
 }
 
 void

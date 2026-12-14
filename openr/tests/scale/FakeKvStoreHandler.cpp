@@ -7,11 +7,25 @@
 
 #include <openr/tests/scale/FakeKvStoreHandler.h>
 
+#include <stdexcept>
+
 #include <folly/logging/xlog.h>
 
+#include <openr/common/Constants.h>
+#include <openr/common/Util.h>
 #include <openr/kvstore/KvStoreUtil.h>
 
 namespace openr {
+namespace {
+
+void
+validateTtl(int64_t ttl, int64_t ttlVersion) {
+  if ((ttl <= 0 && ttl != Constants::kTtlInfinity) || ttlVersion < 0) {
+    throw std::invalid_argument("Invalid KvStore TTL or TTL version");
+  }
+}
+
+} // namespace
 
 FakeKvStoreHandler::FakeKvStoreHandler(
     std::string neighborName, thrift::KeyVals kvStore, std::string area)
@@ -282,10 +296,39 @@ FakeKvStoreHandler::updateKey(const std::string& key, thrift::Value value) {
 void
 FakeKvStoreHandler::removeKey(const std::string& key) {
   std::lock_guard<std::mutex> lock(mutex_);
-  auto erased = mutableStore().erase(key);
-  if (erased > 0) {
+  if (store().contains(key)) {
+    mutableStore().erase(key);
     XLOGF(DBG2, "[FAKE-KVSTORE] {} key '{}' removed", neighborName_, key);
   }
+}
+
+void
+FakeKvStoreHandler::seedKey(const std::string& key, thrift::Value value) {
+  if (key.empty() || value.version().value() <= 0 ||
+      value.originatorId()->empty() || !value.value().has_value()) {
+    throw std::invalid_argument("Seed requires a key and a full KvStore value");
+  }
+  validateTtl(value.ttl().value(), value.ttlVersion().value());
+  value.hash() = generateHash(
+      value.version().value(),
+      value.originatorId().value(),
+      value.value().to_optional());
+  updateKey(key, std::move(value));
+}
+
+void
+FakeKvStoreHandler::refreshKeyTtl(
+    const std::string& key, int64_t ttl, int64_t ttlVersion) {
+  validateTtl(ttl, ttlVersion);
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = store().find(key);
+  if (it == store().end() || ttlVersion <= it->second.ttlVersion().value()) {
+    throw std::invalid_argument(
+        "Refresh requires an existing key and a higher TTL version");
+  }
+  auto& value = mutableStore().at(key);
+  value.ttl() = ttl;
+  value.ttlVersion() = ttlVersion;
 }
 
 thrift::KeyVals

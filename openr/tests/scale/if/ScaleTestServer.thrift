@@ -7,6 +7,7 @@
 
 package "meta.com/openr/tests/scale"
 
+include "openr/if/KvStore.thrift"
 include "openr/if/Network.thrift"
 include "openr/if/Types.thrift"
 include "thrift/annotation/thrift.thrift"
@@ -348,6 +349,23 @@ exception PrefixMutationError {
   @thrift.ExceptionMessage
   1: string message;
 }
+
+struct FakePeerKey {
+  1: string peerName;
+  2: string area;
+  3: string key;
+}
+
+struct FakePeerTtlRefresh {
+  1: i64 ttl;
+  2: i64 ttlVersion;
+}
+
+exception FakePeerKeyError {
+  @thrift.ExceptionMessage
+  1: string message;
+}
+
 exception UnknownAdjacencyError {
   @thrift.ExceptionMessage
   1: string message;
@@ -397,6 +415,22 @@ service ScaleTestServer {
     1: NotRunningError notRunning,
     2: UnknownNodeError unknown,
     3: PrefixMutationError failed,
+  );
+
+  // Seed a full value in exactly one simulated peer's store.
+  void seedFakePeerKey(1: FakePeerKey key, 2: KvStore.Value value) throws (
+    1: NotRunningError notRunning,
+    2: FakePeerKeyError failed,
+  );
+  // Refresh the selected key's lifetime, preserving the current value.
+  void refreshFakePeerKey(
+    1: FakePeerKey key,
+    2: FakePeerTtlRefresh refresh,
+  ) throws (1: NotRunningError notRunning, 2: FakePeerKeyError failed);
+  // Expire the key in the selected peer. Repeating expiry succeeds.
+  void expireFakePeerKey(1: FakePeerKey key) throws (
+    1: NotRunningError notRunning,
+    2: FakePeerKeyError failed,
   );
 
   void downNode(1: string nodeName) throws (

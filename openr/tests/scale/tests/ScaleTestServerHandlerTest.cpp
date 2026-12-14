@@ -532,6 +532,20 @@ TEST_F(ScaleTestServerHandlerTest, StartWithInvalidConfigStaysNotRunning) {
 
 namespace {
 
+TEST_F(ScaleTestServerHandlerTest, FakePeerKeyOperationsRequireSession) {
+  thrift::FakePeerKey key;
+  key.peerName() = "peer-a";
+  key.area() = "A";
+  key.key() = "test-key";
+  EXPECT_THROW(
+      client_->sync_seedFakePeerKey(key, thrift::Value{}),
+      thrift::NotRunningError);
+  EXPECT_THROW(
+      client_->sync_refreshFakePeerKey(key, thrift::FakePeerTtlRefresh{}),
+      thrift::NotRunningError);
+  EXPECT_THROW(client_->sync_expireFakePeerKey(key), thrift::NotRunningError);
+}
+
 /*
  * One subscriber against a port that refuses connections. It fails its
  * subscribe once and then waits for a reconnect request.

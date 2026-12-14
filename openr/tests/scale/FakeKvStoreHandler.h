@@ -116,6 +116,9 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
    */
   void removeKey(const std::string& key);
 
+  void seedKey(const std::string& key, thrift::Value value);
+  void refreshKeyTtl(const std::string& key, int64_t ttl, int64_t ttlVersion);
+
   /*
    * Reset to shared immutable KV data (COW).
    *

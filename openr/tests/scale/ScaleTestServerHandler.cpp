@@ -181,6 +181,38 @@ ScaleTestServerHandler::sync_withdrawPrefix(
 }
 
 void
+ScaleTestServerHandler::sync_seedFakePeerKey(
+    std::unique_ptr<thrift::FakePeerKey> key,
+    std::unique_ptr<thrift::Value> value) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->seedFakePeerKey(*key, std::move(*value));
+}
+
+void
+ScaleTestServerHandler::sync_refreshFakePeerKey(
+    std::unique_ptr<thrift::FakePeerKey> key,
+    std::unique_ptr<thrift::FakePeerTtlRefresh> refresh) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->refreshFakePeerKey(*key, *refresh);
+}
+
+void
+ScaleTestServerHandler::sync_expireFakePeerKey(
+    std::unique_ptr<thrift::FakePeerKey> key) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->expireFakePeerKey(*key);
+}
+
+void
 ScaleTestServerHandler::sync_downNode(std::unique_ptr<std::string> nodeName) {
   auto snap = snapshot();
   if (!snap) {

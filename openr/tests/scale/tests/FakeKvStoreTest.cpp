@@ -217,6 +217,41 @@ TEST_F(FakeKvStoreTest, HandlerRemovesKey) {
   EXPECT_EQ(result.keyVals()->find(keyToRemove), result.keyVals()->end());
 }
 
+TEST_F(FakeKvStoreTest, NamedPeerKeyTtlPreservesPayloadAndSiblingStore) {
+  auto shared = std::make_shared<const thrift::KeyVals>();
+  auto peer = std::make_shared<FakeKvStoreHandler>("peer-a", shared, "A");
+  FakeKvStoreHandler sibling("peer-b", shared, "A");
+  auto client = apache::thrift::makeTestClient(peer);
+  thrift::Value value;
+  value.version() = 7;
+  value.originatorId() = "peer-a";
+  value.value() = "test-value";
+  value.ttl() = 5'000;
+  peer->seedKey("test-key", value);
+  const auto seeded = peer->getKvStore().at("test-key");
+  EXPECT_TRUE(seeded.hash().has_value());
+  EXPECT_TRUE(sibling.getKvStore().empty());
+  EXPECT_EQ(shared, sibling.getSharedStore());
+  EXPECT_THROW(
+      peer->refreshKeyTtl("test-key", 6'000, 0), std::invalid_argument);
+  peer->refreshKeyTtl("test-key", 6'000, 1);
+  auto result =
+      client->semifuture_getKvStoreKeyValsArea({"test-key"}, "A").get();
+  const auto& refreshed = result.keyVals()->at("test-key");
+  EXPECT_EQ(7, refreshed.version().value());
+  EXPECT_EQ(seeded.hash().value(), refreshed.hash().value());
+  EXPECT_EQ("test-value", refreshed.value().value());
+  EXPECT_EQ(6'000, refreshed.ttl().value());
+  EXPECT_EQ(1, refreshed.ttlVersion().value());
+  EXPECT_TRUE(client->semifuture_getKvStoreKeyValsArea({"test-key"}, "B")
+                  .get()
+                  .keyVals()
+                  ->empty());
+  peer->removeKey("test-key");
+  peer->removeKey("test-key");
+  EXPECT_TRUE(peer->getKvStore().empty());
+}
+
 /*
  * Test FakeKvStoreManager basic operations
  */

@@ -49,6 +49,14 @@ class ScaleTestServerHandler
       std::unique_ptr<std::string> nodeName,
       std::unique_ptr<std::string> area,
       std::unique_ptr<thrift::IpPrefix> prefix) override;
+  void sync_seedFakePeerKey(
+      std::unique_ptr<thrift::FakePeerKey> key,
+      std::unique_ptr<thrift::Value> value) override;
+  void sync_refreshFakePeerKey(
+      std::unique_ptr<thrift::FakePeerKey> key,
+      std::unique_ptr<thrift::FakePeerTtlRefresh> refresh) override;
+  void sync_expireFakePeerKey(
+      std::unique_ptr<thrift::FakePeerKey> key) override;
   void sync_downNode(std::unique_ptr<std::string> nodeName) override;
   void sync_upNode(std::unique_ptr<std::string> nodeName) override;
   void sync_downLink(
