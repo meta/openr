@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,10 @@ class TestPlatform final {
   bool waitForFibServiceKeepaliveCalls(
       std::size_t count, std::chrono::milliseconds timeout) const;
   void setFibServiceAvailable(bool isAvailable);
+  void setFibServiceWriteHealthy(bool isHealthy);
+  void startFibServiceObservation();
+  std::optional<MockNetlinkFibHandler::UnicastCall> awaitFibServiceCall(
+      std::chrono::milliseconds timeout);
 
   uint16_t fibPort() const;
   const std::string& persistentStorePath() const;

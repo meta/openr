@@ -10,7 +10,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
+#include <optional>
+#include <string_view>
+#include <vector>
 
 #include <folly/IPAddress.h>
 
@@ -34,6 +38,18 @@ using UnicastRoutes = std::unordered_map<folly::CIDRNetwork, NextHops>;
 
 class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
  public:
+  struct UnicastCall {
+    std::string_view method;
+    int16_t clientId;
+    std::vector<thrift::UnicastRoute> routes;
+    std::vector<thrift::IpPrefix> prefixes;
+    bool accepted{false};
+  };
+
+  void startUnicastObservation();
+  std::optional<UnicastCall> awaitUnicastCall(
+      std::chrono::milliseconds timeout);
+
   MockNetlinkFibHandler();
 
   ~MockNetlinkFibHandler() override = default;
@@ -143,6 +159,14 @@ class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
   void restart();
 
  private:
+  void ensureUnicastHealthy(UnicastCall& call);
+  void recordUnicastCall(UnicastCall&& call);
+
+  std::mutex unicastObservationMutex_;
+  std::condition_variable unicastObservationCv_;
+  std::optional<std::deque<UnicastCall>> unicastCalls_;
+  bool unicastObservationOverflow_{false};
+
   // Make sure the FibHandler is in healthy state. Else throw exception
   void ensureHealthy();
 

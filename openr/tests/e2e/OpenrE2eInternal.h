@@ -57,6 +57,10 @@ class OpenrE2eLab::Impl final {
   void setPeerState(const std::string& node, bool isUp);
   void restartFibService();
   void setFibServiceAvailable(bool isAvailable);
+  void setFibServiceWriteHealthy(bool isHealthy);
+  void startFibServiceObservation();
+  std::optional<FibServiceCall> awaitFibServiceCall(
+      std::chrono::milliseconds timeout);
   void setLinkMetric(const std::string& peer, std::int32_t metric);
   void clearLinkMetric(const std::string& peer);
   void mutateTopology(TopologyMutation change);

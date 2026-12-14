@@ -10,7 +10,9 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <openr/tests/e2e/TopologyTypes.h>
@@ -48,6 +50,21 @@ class OpenrE2eLab final {
   void setPartition(const std::vector<std::string>& links, bool isPartitioned);
   void restartFibService();
   void setFibServiceAvailable(bool isAvailable);
+  // Reject route writes at the mock FibService. Keepalive remains available.
+  void setFibServiceWriteHealthy(bool isHealthy);
+
+  struct FibServiceCall {
+    std::string_view method;
+    std::int16_t clientId;
+    bool accepted; // The mock accepted the entire request.
+    std::vector<std::string> prefixes;
+  };
+
+  // Start before or after lab startup. Starting again discards buffered calls.
+  void startFibServiceObservation();
+  // Read the next unicast write. Return nullopt on timeout; throw on overflow.
+  std::optional<FibServiceCall> awaitFibServiceCall(
+      std::chrono::milliseconds timeout);
   void setLinkMetric(const std::string& peer, std::int32_t metric);
   void setLinkMetric(
       const std::string& link,

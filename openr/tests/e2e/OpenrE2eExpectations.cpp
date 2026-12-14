@@ -200,6 +200,41 @@ OpenrE2eLab::Impl::awaitComputedRoute(
   });
 }
 
+void
+OpenrE2eLab::Impl::startFibServiceObservation() {
+  platform_.startFibServiceObservation();
+}
+
+std::optional<OpenrE2eLab::FibServiceCall>
+OpenrE2eLab::Impl::awaitFibServiceCall(std::chrono::milliseconds timeout) {
+  requireStarted();
+  auto call = platform_.awaitFibServiceCall(timeout);
+  if (!call) {
+    return std::nullopt;
+  }
+  FibServiceCall observation{call->method, call->clientId, call->accepted, {}};
+  observation.prefixes.reserve(call->routes.size() + call->prefixes.size());
+  for (const auto& route : call->routes) {
+    observation.prefixes.push_back(
+        folly::IPAddress::networkToString(toIPNetwork(*route.dest())));
+  }
+  for (const auto& prefix : call->prefixes) {
+    observation.prefixes.push_back(
+        folly::IPAddress::networkToString(toIPNetwork(prefix)));
+  }
+  return observation;
+}
+
+void
+OpenrE2eLab::startFibServiceObservation() {
+  impl_->startFibServiceObservation();
+}
+
+std::optional<OpenrE2eLab::FibServiceCall>
+OpenrE2eLab::awaitFibServiceCall(std::chrono::milliseconds timeout) {
+  return impl_->awaitFibServiceCall(timeout);
+}
+
 bool
 OpenrE2eLab::awaitAdjacency(
     const std::string& peer, bool isUp, std::chrono::milliseconds timeout) {

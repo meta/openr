@@ -5,6 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <openr/tests/mocks/MockNetlinkFibHandler.h>
+
+#include <stdexcept>
+#include <utility>
+
 #include <folly/futures/Promise.h>
 #include <folly/gen/Base.h>
 #include <glog/logging.h>
@@ -12,7 +17,6 @@
 #include <openr/common/NetworkUtil.h>
 #include <openr/common/Util.h>
 #include <openr/if/gen-cpp2/Platform_types.h>
-#include <openr/tests/mocks/MockNetlinkFibHandler.h>
 
 using folly::gen::as;
 using folly::gen::from;
@@ -36,9 +40,67 @@ MockNetlinkFibHandler::deleteUnicastRoute(
 }
 
 void
+MockNetlinkFibHandler::startUnicastObservation() {
+  const std::lock_guard lock(unicastObservationMutex_);
+  unicastCalls_.emplace();
+  unicastObservationOverflow_ = false;
+}
+
+std::optional<MockNetlinkFibHandler::UnicastCall>
+MockNetlinkFibHandler::awaitUnicastCall(std::chrono::milliseconds timeout) {
+  if (timeout < std::chrono::milliseconds::zero()) {
+    throw std::invalid_argument("FibService observation timeout is negative");
+  }
+  std::unique_lock lock(unicastObservationMutex_);
+  if (!unicastCalls_) {
+    throw std::logic_error("FibService observation has not started");
+  }
+  if (!unicastObservationCv_.wait_for(lock, timeout, [&] {
+        return unicastObservationOverflow_ || !unicastCalls_->empty();
+      })) {
+    return std::nullopt;
+  }
+  if (unicastObservationOverflow_) {
+    throw std::runtime_error("FibService observation buffer overflow");
+  }
+  auto call = std::move(unicastCalls_->front());
+  unicastCalls_->pop_front();
+  return call;
+}
+
+void
+MockNetlinkFibHandler::recordUnicastCall(UnicastCall&& call) {
+  constexpr size_t kMaxObservedCalls{64};
+  {
+    const std::lock_guard lock(unicastObservationMutex_);
+    if (!unicastCalls_) {
+      return;
+    }
+    if (unicastCalls_->size() == kMaxObservedCalls) {
+      unicastObservationOverflow_ = true;
+    } else {
+      unicastCalls_->push_back(std::move(call));
+    }
+  }
+  unicastObservationCv_.notify_one();
+}
+
+void
+MockNetlinkFibHandler::ensureUnicastHealthy(UnicastCall& call) {
+  try {
+    ensureHealthy();
+  } catch (const std::runtime_error&) {
+    recordUnicastCall(std::move(call));
+    throw;
+  }
+}
+
+void
 MockNetlinkFibHandler::addUnicastRoutes(
-    int16_t, std::unique_ptr<std::vector<openr::thrift::UnicastRoute>> routes) {
-  ensureHealthy();
+    int16_t clientId,
+    std::unique_ptr<std::vector<openr::thrift::UnicastRoute>> routes) {
+  UnicastCall call{__func__, clientId, std::move(*routes), {}};
+  ensureUnicastHealthy(call);
 
   // Acquire locks
   auto unicastRouteDb = unicastRouteDb_.wlock();
@@ -46,7 +108,7 @@ MockNetlinkFibHandler::addUnicastRoutes(
 
   // Update routes
   std::vector<thrift::IpPrefix> failedPrefixes;
-  for (auto const& route : *routes) {
+  for (auto const& route : call.routes) {
     auto prefix = std::make_pair(
         toIPAddress(*route.dest()->prefixAddress()),
         *route.dest()->prefixLength());
@@ -65,8 +127,10 @@ MockNetlinkFibHandler::addUnicastRoutes(
         as<folly::F14FastSet<std::pair<std::string, folly::IPAddress>>>();
     unicastRouteDb->insert_or_assign(prefix, std::move(newNextHops));
   }
-  addRoutesCount_ += routes->size() - failedPrefixes.size();
+  addRoutesCount_ += call.routes.size() - failedPrefixes.size();
   updateUnicastRoutesEvents_.push(folly::Unit{});
+  call.accepted = failedPrefixes.empty();
+  recordUnicastCall(std::move(call));
 
   // Throw FibUpdateError if applicable
   if (failedPrefixes.size()) {
@@ -78,27 +142,33 @@ MockNetlinkFibHandler::addUnicastRoutes(
 
 void
 MockNetlinkFibHandler::deleteUnicastRoutes(
-    int16_t, std::unique_ptr<std::vector<openr::thrift::IpPrefix>> prefixes) {
-  ensureHealthy();
+    int16_t clientId,
+    std::unique_ptr<std::vector<openr::thrift::IpPrefix>> prefixes) {
+  UnicastCall call{__func__, clientId, {}, std::move(*prefixes)};
+  ensureUnicastHealthy(call);
 
   // Acquire locks
   auto unicastRouteDb = unicastRouteDb_.wlock();
 
   // Delete routes
-  for (auto const& prefix : *prefixes) {
+  for (auto const& prefix : call.prefixes) {
     auto myPrefix = std::make_pair(
         toIPAddress(*prefix.prefixAddress()), *prefix.prefixLength());
 
     unicastRouteDb->erase(myPrefix);
   }
-  delRoutesCount_ += prefixes->size();
+  delRoutesCount_ += call.prefixes.size();
   deleteUnicastRoutesEvents_.push(folly::Unit{});
+  call.accepted = true;
+  recordUnicastCall(std::move(call));
 }
 
 void
 MockNetlinkFibHandler::syncFib(
-    int16_t, std::unique_ptr<std::vector<openr::thrift::UnicastRoute>> routes) {
-  ensureHealthy();
+    int16_t clientId,
+    std::unique_ptr<std::vector<openr::thrift::UnicastRoute>> routes) {
+  UnicastCall call{__func__, clientId, std::move(*routes), {}};
+  ensureUnicastHealthy(call);
 
   // Acquire locks
   auto unicastRouteDb = unicastRouteDb_.wlock();
@@ -107,7 +177,7 @@ MockNetlinkFibHandler::syncFib(
   // Sync routes
   std::vector<thrift::IpPrefix> failedPrefixesToAdd, failedPrefixesToDelete;
   unicastRouteDb->clear();
-  for (auto const& route : *routes) {
+  for (auto const& route : call.routes) {
     auto prefix = std::make_pair(
         toIPAddress(*route.dest()->prefixAddress()),
         *route.dest()->prefixLength());
@@ -143,6 +213,8 @@ MockNetlinkFibHandler::syncFib(
     }
     failedPrefixesToDelete.emplace_back(ipPrefix);
   }
+  call.accepted = failedPrefixesToAdd.empty() && failedPrefixesToDelete.empty();
+  recordUnicastCall(std::move(call));
 
   // Throw FibUpdateError if applicable
   if (failedPrefixesToAdd.size() || failedPrefixesToDelete.size()) {

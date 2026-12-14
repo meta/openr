@@ -258,6 +258,17 @@ OpenrE2eLab::Impl::setFibServiceAvailable(bool isAvailable) {
 }
 
 void
+OpenrE2eLab::Impl::setFibServiceWriteHealthy(bool isHealthy) {
+  requireStarted();
+  platform_.setFibServiceWriteHealthy(isHealthy);
+}
+
+void
+OpenrE2eLab::setFibServiceWriteHealthy(bool isHealthy) {
+  impl_->setFibServiceWriteHealthy(isHealthy);
+}
+
+void
 OpenrE2eLab::Impl::setLinkMetric(const std::string& name, std::int32_t metric) {
   requireStarted();
   controlClient_->sync_setInterfaceMetric(peer(name).dutIfName, metric);

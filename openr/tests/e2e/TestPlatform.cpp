@@ -124,6 +124,21 @@ TestPlatform::setFibServiceAvailable(bool isAvailable) {
   }
 }
 
+void
+TestPlatform::setFibServiceWriteHealthy(bool isHealthy) {
+  fibHandler_->setHandlerHealthyState(isHealthy);
+}
+
+void
+TestPlatform::startFibServiceObservation() {
+  fibHandler_->startUnicastObservation();
+}
+
+std::optional<MockNetlinkFibHandler::UnicastCall>
+TestPlatform::awaitFibServiceCall(std::chrono::milliseconds timeout) {
+  return fibHandler_->awaitUnicastCall(timeout);
+}
+
 uint16_t
 TestPlatform::fibPort() const {
   if (!running_) {
