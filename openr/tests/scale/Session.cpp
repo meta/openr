@@ -1436,6 +1436,29 @@ Session::getNeighborStats() const {
   }
   return out;
 }
+void
+Session::configureSparkPeer(
+    const std::string& node, const thrift::SparkPeerControls& controls) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  if (!sparkFaker_) {
+    thrift::SparkPeerError error;
+    error.message() = "This session has no simulated Spark peers";
+    throw error;
+  }
+  sparkFaker_->configurePeer(node, controls);
+}
+
+void
+Session::restartSparkPeer(const std::string& node, int32_t downtimeMs) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  if (!sparkFaker_) {
+    thrift::SparkPeerError error;
+    error.message() = "This session has no simulated Spark peers";
+    throw error;
+  }
+  sparkFaker_->restartPeer(node, downtimeMs);
+}
+
 thrift::RouteCounts
 Session::verifyRoutes() const {
   /*

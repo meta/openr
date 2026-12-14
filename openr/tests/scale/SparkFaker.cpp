@@ -7,6 +7,8 @@
 
 #include <openr/tests/scale/SparkFaker.h>
 
+#include <algorithm>
+
 #include <fmt/format.h>
 #include <folly/logging/xlog.h>
 
@@ -18,6 +20,18 @@
 #include <openr/tests/scale/MockSparkIo.h>
 
 namespace openr {
+namespace {
+
+constexpr size_t kMaxDelayedPeerPackets = 256;
+
+thrift::SparkPeerError
+sparkPeerError(std::string message) {
+  thrift::SparkPeerError error;
+  error.message() = std::move(message);
+  return error;
+}
+
+} // namespace
 
 SparkFaker::SparkFaker(std::shared_ptr<SparkIoInterface> io)
     : io_(std::move(io)) {}
@@ -106,6 +120,21 @@ SparkFaker::stop() {
   }
   thread_.reset();
 
+  {
+    std::lock_guard<std::mutex> lock(neighborsMutex_);
+    pendingSends_.clear();
+    for (auto& neighbor : neighbors_) {
+      if (neighbor.delayed) {
+        neighbor.delayed->sends.clear();
+        neighbor.delayed->receives.clear();
+      }
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(receivedPacketsMutex_);
+    receivedPackets_.clear();
+  }
+
   XLOG(DBG1, "SparkFaker: Stopped");
 }
 
@@ -115,6 +144,7 @@ SparkFaker::failNeighbor(const std::string& nodeName) {
   for (auto& neighbor : neighbors_) {
     if (neighbor.nodeName == nodeName) {
       neighbor.failed = true;
+      discardQueuedPackets(neighbor);
       XLOGF(
           DBG1,
           "SparkFaker: Failed neighbor {} - stopping packet transmission",
@@ -138,6 +168,7 @@ SparkFaker::recoverNeighbor(const std::string& nodeName) {
       neighbor.state = thrift::SparkNeighState::IDLE;
       neighbor.dutSeqNum = std::nullopt;
       neighbor.dutTimestamp = std::nullopt;
+      neighbor.dutReceiveTimestamp.reset();
       XLOGF(
           DBG1,
           "SparkFaker: Recovered neighbor {} - resuming packet transmission",
@@ -147,6 +178,144 @@ SparkFaker::recoverNeighbor(const std::string& nodeName) {
   }
   XLOGF(DBG1, "SparkFaker: Neighbor {} not found", nodeName);
   return false;
+}
+
+SparkFaker::FakeNeighbor&
+SparkFaker::findPeerLocked(const std::string& nodeName) {
+  const auto found =
+      std::find_if(neighbors_.begin(), neighbors_.end(), [&](const auto& peer) {
+        return peer.nodeName == nodeName;
+      });
+  if (found == neighbors_.end()) {
+    throw sparkPeerError(
+        fmt::format("Unknown simulated Spark peer: {}", nodeName));
+  }
+  return *found;
+}
+
+void
+SparkFaker::discardQueuedPackets(FakeNeighbor& neighbor) {
+  if (neighbor.delayed) {
+    neighbor.delayed->sends.clear();
+    neighbor.delayed->receives.clear();
+  }
+  std::erase_if(pendingSends_, [&](const auto& pending) {
+    return pending.nodeName == neighbor.nodeName;
+  });
+}
+
+void
+SparkFaker::resetDiscovery(FakeNeighbor& neighbor) {
+  neighbor.state = thrift::SparkNeighState::IDLE;
+  neighbor.dutEstablished = false;
+  neighbor.dutSeqNum.reset();
+  neighbor.dutTimestamp.reset();
+  neighbor.dutReceiveTimestamp.reset();
+  neighbor.lastHelloTime = {};
+  neighbor.lastHandshakeTime = {};
+  neighbor.lastHeartbeatTime = {};
+}
+
+void
+SparkFaker::configurePeer(
+    const std::string& nodeName, const thrift::SparkPeerControls& requested) {
+  std::lock_guard<std::mutex> lock(neighborsMutex_);
+  auto& peer = findPeerLocked(nodeName);
+  auto controls = peer.controls;
+
+  const auto updatePacket = [](PacketControl& packet, const auto& update) {
+    if (!update.has_value()) {
+      return;
+    }
+    packet.enabled = update->enabled().value_or(packet.enabled);
+    packet.dropNext = update->dropNext().value_or(packet.dropNext);
+    if (packet.dropNext < 0) {
+      throw sparkPeerError("Packet drop count must be nonnegative");
+    }
+  };
+  updatePacket(controls.hello, requested.hello());
+  updatePacket(controls.handshake, requested.handshake());
+  updatePacket(controls.heartbeat, requested.heartbeat());
+
+  const auto updateTime =
+      [](auto& time, const auto& update, const char* name, int minimum) {
+        if (update.has_value()) {
+          if (*update < minimum) {
+            throw sparkPeerError(
+                fmt::format("{} must be at least {} ms", name, minimum));
+          }
+          time = Milliseconds(*update);
+        }
+      };
+  updateTime(controls.holdTime, requested.holdTimeMs(), "Hold time", 1);
+  updateTime(
+      controls.gracefulRestartTime,
+      requested.gracefulRestartTimeMs(),
+      "Graceful restart time",
+      1);
+  updateTime(
+      controls.helloInterval, requested.helloIntervalMs(), "Hello interval", 1);
+  updateTime(
+      controls.heartbeatInterval,
+      requested.heartbeatIntervalMs(),
+      "Heartbeat interval",
+      1);
+  updateTime(controls.sendDelay, requested.sendDelayMs(), "Send delay", 0);
+  updateTime(
+      controls.receiveDelay, requested.receiveDelayMs(), "Receive delay", 0);
+
+  controls.holdAdjacency =
+      requested.holdAdjacency().value_or(controls.holdAdjacency);
+  controls.receiveEnabled =
+      requested.receiveEnabled().value_or(controls.receiveEnabled);
+  try {
+    if (requested.transportAddressV4().has_value()) {
+      controls.transportV4.emplace(*requested.transportAddressV4());
+    }
+    if (requested.transportAddressV6().has_value()) {
+      controls.transportV6.emplace(*requested.transportAddressV6());
+    }
+  } catch (const std::exception& ex) {
+    throw sparkPeerError(
+        fmt::format("Invalid transport address: {}", ex.what()));
+  }
+
+  const bool addressChanged = controls.transportV4.value_or(peer.v4Addr) !=
+          peer.controls.transportV4.value_or(peer.v4Addr) ||
+      controls.transportV6.value_or(peer.v6Addr) !=
+          peer.controls.transportV6.value_or(peer.v6Addr);
+  const bool delayEnabled = controls.sendDelay != Milliseconds::zero() ||
+      controls.receiveDelay != Milliseconds::zero();
+  if (delayEnabled && !peer.delayed) {
+    peer.delayed.emplace();
+  }
+  discardQueuedPackets(peer);
+  if (!delayEnabled) {
+    peer.delayed.reset();
+  }
+  peer.controls = std::move(controls);
+  if (addressChanged && peer.state == thrift::SparkNeighState::ESTABLISHED) {
+    sendHello(peer, /*restarting=*/false, /*addressChange=*/true);
+    resetDiscovery(peer);
+  } else {
+    peer.lastHelloTime = {};
+    peer.lastHandshakeTime = {};
+    peer.lastHeartbeatTime = {};
+  }
+}
+
+void
+SparkFaker::restartPeer(const std::string& nodeName, int32_t downtimeMs) {
+  if (downtimeMs < 0) {
+    throw sparkPeerError("Restart downtime must be nonnegative");
+  }
+  std::lock_guard<std::mutex> lock(neighborsMutex_);
+  auto& peer = findPeerLocked(nodeName);
+  discardQueuedPackets(peer);
+  sendHello(peer, /*restarting=*/true);
+  resetDiscovery(peer);
+  peer.seqNum = 1;
+  peer.restartUntil = Clock::now() + Milliseconds(downtimeMs);
 }
 
 std::optional<thrift::SparkNeighState>
@@ -201,7 +370,8 @@ SparkFaker::getNeighborArea(const std::string& nodeName) const {
 }
 
 thrift::SparkHelloMsg
-SparkFaker::buildHelloMsg(FakeNeighbor& neighbor) {
+SparkFaker::buildHelloMsg(
+    FakeNeighbor& neighbor, bool restarting, bool addressChange) {
   thrift::SparkHelloMsg helloMsg;
   helloMsg.nodeName() = neighbor.nodeName;
   helloMsg.ifName() = neighbor.ifName;
@@ -216,9 +386,7 @@ SparkFaker::buildHelloMsg(FakeNeighbor& neighbor) {
     neighborInfo.seqNum() = neighbor.dutSeqNum.value();
     neighborInfo.lastNbrMsgSentTsInUs() = neighbor.dutTimestamp.value_or(0);
     neighborInfo.lastMyMsgRcvdTsInUs() =
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::system_clock::now().time_since_epoch())
-            .count();
+        neighbor.dutReceiveTimestamp.value_or(0);
     helloMsg.neighborInfos()[neighbor.dutNodeName] = neighborInfo;
   }
 
@@ -234,7 +402,10 @@ SparkFaker::buildHelloMsg(FakeNeighbor& neighbor) {
       (neighbor.state == thrift::SparkNeighState::IDLE ||
        neighbor.state == thrift::SparkNeighState::WARM);
 
-  helloMsg.restarting() = false;
+  helloMsg.restarting() = restarting;
+  if (addressChange) {
+    helloMsg.addressChange() = true;
+  }
   helloMsg.sentTsInUs() =
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::system_clock::now().time_since_epoch())
@@ -250,10 +421,13 @@ SparkFaker::buildHandshakeMsg(
   handshakeMsg.nodeName() = neighbor.nodeName;
   handshakeMsg.isAdjEstablished() =
       (neighbor.state == thrift::SparkNeighState::ESTABLISHED);
-  handshakeMsg.holdTime() = holdTime_.count();
-  handshakeMsg.gracefulRestartTime() = holdTime_.count(); /* same as holdTime */
-  handshakeMsg.transportAddressV6() = toBinaryAddress(neighbor.v6Addr);
-  handshakeMsg.transportAddressV4() = toBinaryAddress(neighbor.v4Addr);
+  handshakeMsg.holdTime() = neighbor.controls.holdTime.count();
+  handshakeMsg.gracefulRestartTime() =
+      neighbor.controls.gracefulRestartTime.count();
+  handshakeMsg.transportAddressV6() =
+      toBinaryAddress(neighbor.controls.transportV6.value_or(neighbor.v6Addr));
+  handshakeMsg.transportAddressV4() =
+      toBinaryAddress(neighbor.controls.transportV4.value_or(neighbor.v4Addr));
   handshakeMsg.openrCtrlThriftPort() = neighbor.ctrlPort;
   handshakeMsg.area() = neighbor.area;
   handshakeMsg.neighborNodeName() = dutNodeName;
@@ -266,26 +440,71 @@ SparkFaker::buildHeartbeatMsg(FakeNeighbor& neighbor) {
   thrift::SparkHeartbeatMsg heartbeatMsg;
   heartbeatMsg.nodeName() = neighbor.nodeName;
   heartbeatMsg.seqNum() = neighbor.seqNum++;
-  heartbeatMsg.holdAdjacency() = false;
+  heartbeatMsg.holdAdjacency() = neighbor.controls.holdAdjacency;
 
   return heartbeatMsg;
 }
 
+bool
+SparkFaker::peerPaused(const FakeNeighbor& neighbor) {
+  return neighbor.failed || Clock::now() < neighbor.restartUntil;
+}
+
+bool
+SparkFaker::allowSend(FakeNeighbor& neighbor, PacketControl& control) {
+  if (peerPaused(neighbor) || !control.enabled) {
+    return false;
+  }
+  if (control.dropNext > 0) {
+    --control.dropNext;
+    return false;
+  }
+  return true;
+}
+
 void
-SparkFaker::sendHello(FakeNeighbor& neighbor) {
-  auto helloMsg = buildHelloMsg(neighbor);
+SparkFaker::enqueueSend(FakeNeighbor& neighbor, std::string packet) {
+  pendingSends_.push_back(
+      {neighbor.nodeName,
+       neighbor.dutIfIndex,
+       folly::IPAddress(neighbor.v6Addr),
+       std::move(packet)});
+}
+
+bool
+SparkFaker::queuePacket(
+    FakeNeighbor& neighbor, const thrift::SparkHelloPacket& packet) {
+  const auto delay = neighbor.controls.sendDelay;
+  if (delay != Milliseconds::zero() &&
+      neighbor.delayed->sends.size() >= kMaxDelayedPeerPackets) {
+    return false;
+  }
+  auto serialized = writeThriftObjStr(packet, serializer_);
+  if (delay == Milliseconds::zero()) {
+    enqueueSend(neighbor, std::move(serialized));
+  } else {
+    neighbor.delayed->sends.emplace_back(
+        Clock::now() + delay, std::move(serialized));
+  }
+  return true;
+}
+
+void
+SparkFaker::sendHello(
+    FakeNeighbor& neighbor, bool restarting, bool addressChange) {
+  neighbor.lastHelloTime = Clock::now();
+  if (!allowSend(neighbor, neighbor.controls.hello)) {
+    return;
+  }
+  auto helloMsg = buildHelloMsg(neighbor, restarting, addressChange);
 
   thrift::SparkHelloPacket pkt;
   pkt.helloMsg() = std::move(helloMsg);
 
-  auto packet = writeThriftObjStr(pkt, serializer_);
+  if (!queuePacket(neighbor, pkt)) {
+    return;
+  }
 
-  pendingSends_.push_back(
-      {neighbor.dutIfIndex,
-       folly::IPAddress(neighbor.v6Addr),
-       std::move(packet)});
-
-  neighbor.lastHelloTime = std::chrono::steady_clock::now();
   stats_.hellosSent++;
 
   if (XLOG_IS_ON(DBG3)) {
@@ -306,20 +525,20 @@ SparkFaker::sendHandshake(FakeNeighbor& neighbor) {
     return;
   }
 
+  neighbor.lastHandshakeTime = Clock::now();
+  if (!allowSend(neighbor, neighbor.controls.handshake)) {
+    return;
+  }
   auto handshakeMsg = buildHandshakeMsg(neighbor, neighbor.dutNodeName);
 
   thrift::SparkHelloPacket pkt;
   pkt.handshakeMsg() = std::move(handshakeMsg);
 
-  auto packet = writeThriftObjStr(pkt, serializer_);
-
-  pendingSends_.push_back(
-      {neighbor.dutIfIndex,
-       folly::IPAddress(neighbor.v6Addr),
-       std::move(packet)});
+  if (!queuePacket(neighbor, pkt)) {
+    return;
+  }
 
   stats_.handshakesSent++;
-  neighbor.lastHandshakeTime = std::chrono::steady_clock::now();
 
   if (XLOG_IS_ON(DBG2)) {
     XLOGF(
@@ -333,19 +552,19 @@ SparkFaker::sendHandshake(FakeNeighbor& neighbor) {
 
 void
 SparkFaker::sendHeartbeat(FakeNeighbor& neighbor) {
+  neighbor.lastHeartbeatTime = Clock::now();
+  if (!allowSend(neighbor, neighbor.controls.heartbeat)) {
+    return;
+  }
   auto heartbeatMsg = buildHeartbeatMsg(neighbor);
 
   thrift::SparkHelloPacket pkt;
   pkt.heartbeatMsg() = std::move(heartbeatMsg);
 
-  auto packet = writeThriftObjStr(pkt, serializer_);
+  if (!queuePacket(neighbor, pkt)) {
+    return;
+  }
 
-  pendingSends_.push_back(
-      {neighbor.dutIfIndex,
-       folly::IPAddress(neighbor.v6Addr),
-       std::move(packet)});
-
-  neighbor.lastHeartbeatTime = std::chrono::steady_clock::now();
   stats_.heartbeatsSent++;
 
   if (XLOG_IS_ON(DBG3)) {
@@ -409,7 +628,15 @@ SparkFaker::handleDutPacket(
         continue;
       }
       found = true;
-      handleDutPacketForNeighbor(n, packet);
+      if (peerPaused(n) || !n.controls.receiveEnabled) {
+        continue;
+      }
+      const auto delay = n.controls.receiveDelay;
+      if (delay == Milliseconds::zero()) {
+        handleDutPacketForNeighbor(n, packet);
+      } else if (n.delayed->receives.size() < kMaxDelayedPeerPackets) {
+        n.delayed->receives.emplace_back(Clock::now() + delay, packet);
+      }
     }
 
     if (!found) {
@@ -446,6 +673,10 @@ SparkFaker::handleDutPacketForNeighbor(
     neighbor.dutNodeName = *hello.nodeName();
     neighbor.dutSeqNum = *hello.seqNum();
     neighbor.dutTimestamp = *hello.sentTsInUs();
+    neighbor.dutReceiveTimestamp =
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
     stats_.hellosReceived++;
 
     if (XLOG_IS_ON(DBG2)) {
@@ -587,14 +818,32 @@ SparkFaker::handleDutPacketForNeighbor(
 
 void
 SparkFaker::processNeighbor(FakeNeighbor& neighbor) {
-  /*
-   * Skip failed neighbors - they don't send any packets
-   */
-  if (neighbor.failed) {
+  const auto now = Clock::now();
+  if (neighbor.delayed) {
+    auto& sends = neighbor.delayed->sends;
+    while (!sends.empty() && sends.front().first <= now) {
+      enqueueSend(neighbor, std::move(sends.front().second));
+      sends.pop_front();
+    }
+  }
+  if (peerPaused(neighbor)) {
     return;
   }
 
-  auto now = std::chrono::steady_clock::now();
+  if (neighbor.delayed) {
+    auto& receives = neighbor.delayed->receives;
+    while (!receives.empty() && receives.front().first <= now) {
+      handleDutPacketForNeighbor(neighbor, receives.front().second);
+      receives.pop_front();
+    }
+  }
+  const auto fastHello =
+      neighbor.controls.helloInterval.value_or(fastInitHelloInterval_);
+  const auto steadyHello =
+      neighbor.controls.helloInterval.value_or(helloInterval_);
+  const auto heartbeat = neighbor.controls.heartbeatInterval.value_or(
+      std::clamp(
+          neighbor.controls.holdTime / 3, Milliseconds(1), heartbeatInterval_));
 
   switch (neighbor.state) {
   case thrift::SparkNeighState::IDLE:
@@ -602,7 +851,7 @@ SparkFaker::processNeighbor(FakeNeighbor& neighbor) {
     /*
      * Send hello at fast-init rate for rapid discovery
      */
-    if (now - neighbor.lastHelloTime >= fastInitHelloInterval_) {
+    if (now - neighbor.lastHelloTime >= fastHello) {
       sendHello(neighbor);
     }
     break;
@@ -614,10 +863,10 @@ SparkFaker::processNeighbor(FakeNeighbor& neighbor) {
      * rate limiting on the DUT. Real Spark uses independent timers
      * for hello and handshake sends.
      */
-    if (now - neighbor.lastHelloTime >= fastInitHelloInterval_) {
+    if (now - neighbor.lastHelloTime >= fastHello) {
       sendHello(neighbor);
     }
-    if (now - neighbor.lastHandshakeTime >= fastInitHelloInterval_) {
+    if (now - neighbor.lastHandshakeTime >= fastHello) {
       sendHandshake(neighbor);
     }
     break;
@@ -631,12 +880,11 @@ SparkFaker::processNeighbor(FakeNeighbor& neighbor) {
      * (via handshake with isAdjEstablished=true or heartbeat),
      * switch to steady-state 20s hello rate.
      */
-    auto helloRate =
-        neighbor.dutEstablished ? helloInterval_ : fastInitHelloInterval_;
+    auto helloRate = neighbor.dutEstablished ? steadyHello : fastHello;
     if (now - neighbor.lastHelloTime >= helloRate) {
       sendHello(neighbor);
     }
-    if (now - neighbor.lastHeartbeatTime >= heartbeatInterval_) {
+    if (now - neighbor.lastHeartbeatTime >= heartbeat) {
       sendHeartbeat(neighbor);
     }
     break;
@@ -646,7 +894,7 @@ SparkFaker::processNeighbor(FakeNeighbor& neighbor) {
     /*
      * RESTART state - treat like IDLE, send hellos to re-establish
      */
-    if (now - neighbor.lastHelloTime >= helloInterval_) {
+    if (now - neighbor.lastHelloTime >= steadyHello) {
       sendHello(neighbor);
     }
     break;

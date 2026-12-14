@@ -483,6 +483,15 @@ TEST_F(ScaleTestServerHandlerTest, NeighborStatsBeforeStartThrows) {
   EXPECT_THROW(client_->sync_getNeighborStats(out), thrift::NotRunningError);
 }
 
+TEST_F(ScaleTestServerHandlerTest, SparkPeerControlsRequireRunningSession) {
+  thrift::SparkPeerControls controls;
+  EXPECT_THROW(
+      client_->sync_configureSparkPeer("peer", controls),
+      thrift::NotRunningError);
+  EXPECT_THROW(
+      client_->sync_restartSparkPeer("peer", 5), thrift::NotRunningError);
+}
+
 TEST_F(ScaleTestServerHandlerTest, VerifyRoutesBeforeStartThrows) {
   thrift::RouteCounts out;
   EXPECT_THROW(client_->sync_verifyRoutes(out), thrift::NotRunningError);

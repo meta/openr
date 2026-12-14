@@ -104,6 +104,9 @@ class Session {
    * All-zero / empty when neighbor simulation is disabled (sparkFaker_ null).
    */
   thrift::NeighborStats getNeighborStats() const;
+  void configureSparkPeer(
+      const std::string& node, const thrift::SparkPeerControls& controls);
+  void restartSparkPeer(const std::string& node, int32_t downtimeMs);
   /*
    * Counts from the DUT's currently computed route database. Zero counts when
    * the injector channel to the DUT is not connected.

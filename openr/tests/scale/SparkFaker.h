@@ -8,12 +8,14 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <folly/IPAddress.h>
@@ -21,6 +23,7 @@
 
 #include <openr/if/gen-cpp2/Types_types.h>
 #include <openr/tests/scale/SparkIoInterface.h>
+#include <openr/tests/scale/if/gen-cpp2/ScaleTestServer_types.h>
 
 namespace openr {
 
@@ -46,6 +49,36 @@ class MockIoProvider;
  *   // DUT will now see "spine-0" as a real Spark neighbor
  */
 class SparkFaker {
+ private:
+  using Clock = std::chrono::steady_clock;
+  using Milliseconds = std::chrono::milliseconds;
+
+  struct PacketControl {
+    bool enabled{true};
+    int32_t dropNext{0};
+  };
+
+  struct PeerControls {
+    PacketControl hello;
+    PacketControl handshake;
+    PacketControl heartbeat;
+    Milliseconds holdTime{30000};
+    Milliseconds gracefulRestartTime{30000};
+    std::optional<Milliseconds> helloInterval;
+    std::optional<Milliseconds> heartbeatInterval;
+    bool holdAdjacency{false};
+    std::optional<folly::IPAddressV4> transportV4;
+    std::optional<folly::IPAddressV6> transportV6;
+    bool receiveEnabled{true};
+    Milliseconds sendDelay{0};
+    Milliseconds receiveDelay{0};
+  };
+
+  struct DelayedPackets {
+    std::deque<std::pair<Clock::time_point, std::string>> sends;
+    std::deque<std::pair<Clock::time_point, thrift::SparkHelloPacket>> receives;
+  };
+
  public:
   /*
    * FakeNeighbor represents a single simulated Spark neighbor
@@ -76,6 +109,7 @@ class SparkFaker {
     std::string dutNodeName;
     std::optional<uint64_t> dutSeqNum;
     std::optional<int64_t> dutTimestamp;
+    std::optional<int64_t> dutReceiveTimestamp;
 
     /* Interface on DUT that connects to this neighbor */
     std::string dutIfName;
@@ -93,6 +127,9 @@ class SparkFaker {
      * or heartbeat received). Until then, keep fast-init hello rate so the
      * DUT can complete its side of the negotiation. */
     bool dutEstablished{false};
+    PeerControls controls;
+    Clock::time_point restartUntil{};
+    std::optional<DelayedPackets> delayed;
   };
 
   /*
@@ -167,6 +204,10 @@ class SparkFaker {
    */
   bool recoverNeighbor(const std::string& nodeName);
 
+  void configurePeer(
+      const std::string& nodeName, const thrift::SparkPeerControls& controls);
+  void restartPeer(const std::string& nodeName, int32_t downtimeMs);
+
   /*
    * Get neighbor state (for testing)
    */
@@ -230,11 +271,20 @@ class SparkFaker {
  private:
   void handleDutPacketForNeighbor(
       FakeNeighbor& neighbor, const thrift::SparkHelloPacket& packet);
+  FakeNeighbor& findPeerLocked(const std::string& nodeName);
+  void discardQueuedPackets(FakeNeighbor& neighbor);
+  static void resetDiscovery(FakeNeighbor& neighbor);
+  static bool peerPaused(const FakeNeighbor& neighbor);
+  static bool allowSend(FakeNeighbor& neighbor, PacketControl& control);
+  bool queuePacket(
+      FakeNeighbor& neighbor, const thrift::SparkHelloPacket& packet);
+  void enqueueSend(FakeNeighbor& neighbor, std::string packet);
 
   /*
    * Build SparkHelloMsg for a neighbor
    */
-  thrift::SparkHelloMsg buildHelloMsg(FakeNeighbor& neighbor);
+  thrift::SparkHelloMsg buildHelloMsg(
+      FakeNeighbor& neighbor, bool restarting, bool addressChange);
 
   /*
    * Build SparkHandshakeMsg for a neighbor
@@ -250,7 +300,10 @@ class SparkFaker {
   /*
    * Send hello packet from a fake neighbor
    */
-  void sendHello(FakeNeighbor& neighbor);
+  void sendHello(
+      FakeNeighbor& neighbor,
+      bool restarting = false,
+      bool addressChange = false);
 
   /*
    * Send handshake packet from a fake neighbor
@@ -278,6 +331,7 @@ class SparkFaker {
   mutable std::mutex neighborsMutex_;
   std::vector<FakeNeighbor> neighbors_;
   struct PendingSend {
+    std::string nodeName;
     int dutIfIndex;
     folly::IPAddress srcAddr;
     std::string packet;
@@ -303,7 +357,6 @@ class SparkFaker {
   const std::chrono::milliseconds helloInterval_{20000}; /* hello_time_s */
   const std::chrono::milliseconds heartbeatInterval_{10000}; /* hold_time_s / 3
                                                               */
-  const std::chrono::milliseconds holdTime_{30000}; /* hold_time_s */
 
   /* Serializer for thrift packets */
   apache::thrift::CompactSerializer serializer_;

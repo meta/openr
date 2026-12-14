@@ -5,10 +5,15 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <folly/logging/xlog.h>
@@ -73,6 +78,97 @@ class BlockingSparkIo final : public SparkIoInterface {
   std::promise<void> releaseFirstSend_;
   std::future<void> firstSendReleased_{releaseFirstSend_.get_future()};
 };
+
+class RecordingSparkIo final : public SparkIoInterface {
+ public:
+  using Clock = std::chrono::steady_clock;
+  struct Sent {
+    Clock::time_point time;
+    thrift::SparkHelloPacket packet;
+  };
+  using Match = std::function<bool(const thrift::SparkHelloPacket&)>;
+
+  void
+  sendPacket(
+      int,
+      const folly::IPAddress&,
+      const std::string& bytes,
+      std::chrono::milliseconds) override {
+    auto packet = apache::thrift::CompactSerializer::deserialize<
+        thrift::SparkHelloPacket>(bytes);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      packets_.push_back({Clock::now(), std::move(packet)});
+    }
+    cv_.notify_all();
+  }
+
+  std::optional<Sent>
+  take(const Match& matches) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto find = [&] {
+      return std::find_if(
+          packets_.begin(), packets_.end(), [&](const auto& sent) {
+            return matches(sent.packet);
+          });
+    };
+    if (!cv_.wait_for(lock, std::chrono::seconds(5), [&] {
+          return find() != packets_.end();
+        })) {
+      return std::nullopt;
+    }
+    auto matched = find();
+    auto result = std::move(*matched);
+    packets_.erase(matched);
+    return result;
+  }
+
+  size_t
+  count() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return packets_.size();
+  }
+
+  void
+  registerCallback(const std::string&, PacketCallback) override {}
+  void
+  startReceiving() override {}
+  void
+  stopReceiving() override {}
+  void
+  addInterface(const std::string&, int) override {}
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::vector<Sent> packets_;
+};
+
+thrift::SparkHelloPacket
+helloFromDut(const std::string& peer, int64_t timestamp = 1) {
+  thrift::SparkHelloMsg hello;
+  hello.nodeName() = "dut";
+  hello.ifName() = "dut-if";
+  hello.seqNum() = 1;
+  hello.sentTsInUs() = timestamp;
+  thrift::ReflectedNeighborInfo reflected;
+  reflected.seqNum() = 1;
+  hello.neighborInfos()[peer] = std::move(reflected);
+  thrift::SparkHelloPacket packet;
+  packet.helloMsg() = std::move(hello);
+  return packet;
+}
+
+thrift::SparkHelloPacket
+handshakeFromDut(const std::string& peer) {
+  thrift::SparkHandshakeMsg handshake;
+  handshake.nodeName() = "dut";
+  handshake.neighborNodeName() = peer;
+  handshake.isAdjEstablished() = false;
+  thrift::SparkHelloPacket packet;
+  packet.handshakeMsg() = std::move(handshake);
+  return packet;
+}
 
 } // namespace
 
@@ -356,6 +452,165 @@ TEST(SparkFakerIoTest, PeriodicHelloKeepsNeighborControlsResponsive) {
       apache::thrift::CompactSerializer::deserialize<thrift::SparkHelloPacket>(
           sent.front());
   EXPECT_TRUE(first.helloMsg().has_value());
+}
+
+TEST(SparkFakerControlTest, AppliesScopedPacketControlsToRepliesAndTimers) {
+  auto io = std::make_shared<RecordingSparkIo>();
+  SparkFaker faker(io);
+  faker.addNeighbor("one", "if-one", 100, "fe80::1", "dut-if", 1);
+  faker.addNeighbor("two", "if-two", 101, "fe80::2", "dut-if", 2);
+
+  thrift::SparkPeerControls controls;
+  controls.hello().ensure().enabled() = false;
+  controls.handshake().ensure().enabled() = false;
+  controls.holdTimeMs() = 1200;
+  controls.gracefulRestartTimeMs() = 3900;
+  controls.heartbeatIntervalMs() = 30;
+  controls.holdAdjacency() = true;
+  faker.configurePeer("one", controls);
+
+  faker.handleDutPacket("if-one", helloFromDut("one"));
+  EXPECT_EQ(io->count(), 0);
+  faker.handleDutPacket("if-two", helloFromDut("two"));
+  auto sibling = io->take([](const auto& packet) {
+    return packet.handshakeMsg().has_value() &&
+        *packet.handshakeMsg()->nodeName() == "two";
+  });
+  ASSERT_TRUE(sibling);
+  EXPECT_EQ(*sibling->packet.handshakeMsg()->holdTime(), 30000);
+  EXPECT_EQ(*sibling->packet.handshakeMsg()->gracefulRestartTime(), 30000);
+
+  thrift::SparkPeerControls resume;
+  resume.handshake().ensure().enabled() = true;
+  resume.handshake()->dropNext() = 1;
+  faker.configurePeer("one", resume);
+  faker.handleDutPacket("if-one", handshakeFromDut("one"));
+  EXPECT_EQ(io->count(), 0);
+  faker.handleDutPacket("if-one", handshakeFromDut("one"));
+  auto handshake = io->take([](const auto& packet) {
+    return packet.handshakeMsg().has_value() &&
+        *packet.handshakeMsg()->nodeName() == "one";
+  });
+  ASSERT_TRUE(handshake);
+  EXPECT_EQ(*handshake->packet.handshakeMsg()->holdTime(), 1200);
+  EXPECT_EQ(*handshake->packet.handshakeMsg()->gracefulRestartTime(), 3900);
+
+  faker.start();
+  auto held = io->take([](const auto& packet) {
+    return packet.heartbeatMsg().has_value() &&
+        *packet.heartbeatMsg()->nodeName() == "one";
+  });
+  ASSERT_TRUE(held);
+  EXPECT_TRUE(*held->packet.heartbeatMsg()->holdAdjacency());
+
+  thrift::SparkPeerControls release;
+  release.holdAdjacency() = false;
+  faker.configurePeer("one", release);
+  EXPECT_TRUE(io->take([](const auto& packet) {
+    return packet.heartbeatMsg().has_value() &&
+        *packet.heartbeatMsg()->nodeName() == "one" &&
+        !*packet.heartbeatMsg()->holdAdjacency();
+  }));
+  faker.stop();
+
+  thrift::SparkPeerControls invalid;
+  invalid.hello().ensure().dropNext() = -1;
+  EXPECT_THROW(faker.configurePeer("one", invalid), thrift::SparkPeerError);
+  EXPECT_THROW(faker.configurePeer("absent", release), thrift::SparkPeerError);
+}
+
+TEST(SparkFakerControlTest, AnnouncesAddressChangeAndRestart) {
+  auto io = std::make_shared<RecordingSparkIo>();
+  SparkFaker faker(io);
+  faker.addNeighbor("peer", "peer-if", 100, "fe80::1", "dut-if", 1);
+
+  thrift::SparkPeerControls cadence;
+  cadence.helloIntervalMs() = 20;
+  faker.configurePeer("peer", cadence);
+  faker.handleDutPacket("peer-if", helloFromDut("peer"));
+  faker.handleDutPacket("peer-if", handshakeFromDut("peer"));
+  ASSERT_EQ(
+      faker.getNeighborState("peer"), thrift::SparkNeighState::ESTABLISHED);
+
+  thrift::SparkPeerControls addresses;
+  addresses.transportAddressV4() = "192.0.2.5";
+  addresses.transportAddressV6() = "fe80::5";
+  faker.configurePeer("peer", addresses);
+  EXPECT_EQ(faker.getNeighborState("peer"), thrift::SparkNeighState::IDLE);
+
+  faker.start();
+  const auto notice = io->take([](const auto& packet) {
+    return packet.helloMsg().has_value() &&
+        packet.helloMsg()->addressChange().value_or(false);
+  });
+  ASSERT_TRUE(notice);
+  faker.handleDutPacket("peer-if", helloFromDut("peer"));
+  const auto changed = io->take([](const auto& packet) {
+    return packet.handshakeMsg().has_value() &&
+        packet.handshakeMsg()->transportAddressV6()->addr()->back() == 5;
+  });
+  ASSERT_TRUE(changed);
+  EXPECT_EQ(
+      changed->packet.handshakeMsg()->transportAddressV4()->addr()->back(), 5);
+
+  faker.handleDutPacket("peer-if", handshakeFromDut("peer"));
+  faker.restartPeer("peer", 30);
+  const auto restart = io->take([](const auto& packet) {
+    return packet.helloMsg().has_value() && *packet.helloMsg()->restarting();
+  });
+  ASSERT_TRUE(restart);
+  const auto resumed = io->take([](const auto& packet) {
+    return packet.helloMsg().has_value() && *packet.helloMsg()->seqNum() == 1 &&
+        !*packet.helloMsg()->restarting();
+  });
+  ASSERT_TRUE(resumed);
+  EXPECT_GT(resumed->time, restart->time);
+  faker.stop();
+}
+
+TEST(SparkFakerControlTest, DelaysOnlyTheNamedPeerInBothDirections) {
+  auto io = std::make_shared<RecordingSparkIo>();
+  SparkFaker faker(io);
+  faker.addNeighbor("slow", "if-slow", 100, "fe80::1", "dut-if", 1);
+  faker.addNeighbor("fast", "if-fast", 101, "fe80::2", "dut-if", 2);
+  thrift::SparkPeerControls controls;
+  controls.sendDelayMs() = 80;
+  controls.receiveDelayMs() = 80;
+  controls.helloIntervalMs() = 40;
+  faker.configurePeer("slow", controls);
+
+  faker.start();
+  const auto sentTime = RecordingSparkIo::Clock::now();
+  const auto sentTimestamp =
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
+  faker.handleDutPacket("if-slow", helloFromDut("slow", sentTimestamp));
+  faker.handleDutPacket("if-fast", helloFromDut("fast"));
+  const auto takeHandshake = [&](const std::string& peer) {
+    return io->take([&](const auto& packet) {
+      return packet.handshakeMsg().has_value() &&
+          *packet.handshakeMsg()->nodeName() == peer;
+    });
+  };
+  const auto fast = takeHandshake("fast");
+  ASSERT_TRUE(fast);
+  const auto slow = takeHandshake("slow");
+  ASSERT_TRUE(slow);
+  EXPECT_LT(fast->time, slow->time);
+  EXPECT_GE(slow->time - sentTime, std::chrono::milliseconds(160));
+  const auto reflection = io->take([](const auto& packet) {
+    return packet.helloMsg().has_value() &&
+        *packet.helloMsg()->nodeName() == "slow" &&
+        packet.helloMsg()->neighborInfos()->contains("dut");
+  });
+  ASSERT_TRUE(reflection);
+  const auto& hello = *reflection->packet.helloMsg();
+  const auto& times = hello.neighborInfos()->at("dut");
+  EXPECT_EQ(*times.lastNbrMsgSentTsInUs(), sentTimestamp);
+  EXPECT_GE(*times.lastMyMsgRcvdTsInUs() - sentTimestamp, 75'000);
+  EXPECT_GE(*hello.sentTsInUs(), *times.lastMyMsgRcvdTsInUs());
+  faker.stop();
 }
 
 } // namespace openr

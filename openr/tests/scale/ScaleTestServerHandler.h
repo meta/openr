@@ -86,6 +86,11 @@ class ScaleTestServerHandler
       std::map<std::string, int64_t>& out,
       std::unique_ptr<std::string> regexFilter) override;
   void sync_getNeighborStats(thrift::NeighborStats& out) override;
+  void sync_configureSparkPeer(
+      std::unique_ptr<std::string> nodeName,
+      std::unique_ptr<thrift::SparkPeerControls> controls) override;
+  void sync_restartSparkPeer(
+      std::unique_ptr<std::string> nodeName, int32_t downtimeMs) override;
   void sync_verifyRoutes(thrift::RouteCounts& out) override;
   void sync_startStreamClients(
       std::unique_ptr<thrift::StreamClientsConfig> config) override;

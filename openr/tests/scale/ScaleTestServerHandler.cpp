@@ -369,6 +369,27 @@ ScaleTestServerHandler::sync_getNeighborStats(thrift::NeighborStats& out) {
 }
 
 void
+ScaleTestServerHandler::sync_configureSparkPeer(
+    std::unique_ptr<std::string> nodeName,
+    std::unique_ptr<thrift::SparkPeerControls> controls) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->configureSparkPeer(*nodeName, *controls);
+}
+
+void
+ScaleTestServerHandler::sync_restartSparkPeer(
+    std::unique_ptr<std::string> nodeName, int32_t downtimeMs) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->restartSparkPeer(*nodeName, downtimeMs);
+}
+
+void
 ScaleTestServerHandler::sync_verifyRoutes(thrift::RouteCounts& out) {
   auto snap = snapshot();
   if (!snap) {

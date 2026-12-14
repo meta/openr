@@ -76,6 +76,32 @@ struct LinkRef {
   4: optional string remoteIfName;
 }
 
+// Controls apply to both periodic packets and replies from one simulated peer.
+struct SparkPacketControl {
+  1: optional bool enabled;
+  // Drop this many otherwise enabled sends. Zero clears the pending drops.
+  2: optional i32 dropNext;
+}
+
+// Each set field changes one control. Omitted fields keep their current value.
+struct SparkPeerControls {
+  1: optional SparkPacketControl hello;
+  2: optional SparkPacketControl handshake;
+  3: optional SparkPacketControl heartbeat;
+  4: optional i32 holdTimeMs;
+  5: optional i32 gracefulRestartTimeMs;
+  6: optional i32 helloIntervalMs;
+  7: optional i32 heartbeatIntervalMs;
+  8: optional bool holdAdjacency;
+  // Change the advertised address in subsequent handshakes.
+  9: optional string transportAddressV4;
+  10: optional string transportAddressV6;
+  11: optional bool receiveEnabled;
+  // Add delay at the tester boundary. Zero disables the extra delay.
+  12: optional i32 sendDelayMs;
+  13: optional i32 receiveDelayMs;
+}
+
 // One simulated Spark neighbor's status.
 struct SparkNeighborState {
   1: string name;
@@ -326,6 +352,10 @@ exception UnknownAdjacencyError {
   @thrift.ExceptionMessage
   1: string message;
 }
+exception SparkPeerError {
+  @thrift.ExceptionMessage
+  1: string message;
+}
 exception StreamClientError {
   @thrift.ExceptionMessage
   1: string message;
@@ -477,6 +507,20 @@ service ScaleTestServer {
   // plus the per-neighbor table. All-zero / empty when simulateNeighbors is
   // false for the active session.
   NeighborStats getNeighborStats() throws (1: NotRunningError notRunning);
+
+  // Update the controls for an exact simulated peer. Previously delayed
+  // packets for this peer are discarded when its controls change.
+  void configureSparkPeer(
+    1: string nodeName,
+    2: SparkPeerControls controls,
+  ) throws (1: NotRunningError notRunning, 2: SparkPeerError error);
+
+  // Attempt a restarting Hello through the current packet controls, then wait
+  // before restarting peer discovery.
+  void restartSparkPeer(1: string nodeName, 2: i32 downtimeMs) throws (
+    1: NotRunningError notRunning,
+    2: SparkPeerError error,
+  );
 
   // Query the DUT's currently computed route database and return route counts.
   // Pull-based equivalent of the legacy post-injection route verification; the
