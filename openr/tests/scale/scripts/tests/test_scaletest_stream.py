@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock
 import later.unittest
 from openr.tests.scale.ScaleTestServer.thrift_types import (
     DutConnection,
+    FibStreamDelta,
+    FibStreamSequenceExpectation,
     LinkRef,
     StreamClientsConfig,
     StreamClientsStats,
@@ -33,6 +35,7 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamSequenceExpectation,
     StreamSubscriberChange,
     StreamSubscriberGroup,
+    StreamSubscriberKind,
     StreamSubscriberState,
     StreamSubscriberStats,
     StreamValueExpectation,
@@ -51,7 +54,8 @@ from openr.tests.scale.scripts.scaletest_stream import (
     run_scenario,
 )
 from openr.thrift.KvStore.thrift_types import FilterOperator, Publication, Value
-from thrift.python.serializer import deserialize, Protocol
+from openr.thrift.Types.thrift_types import RouteDatabaseDelta
+from thrift.python.serializer import deserialize, Protocol, serialize
 
 
 class BuildStreamConfigTest(unittest.TestCase):
@@ -126,6 +130,15 @@ class BuildStreamConfigTest(unittest.TestCase):
     def test_unknown_filter_operator_raises(self) -> None:
         with self.assertRaisesRegex(ValueError, "expected AND or OR"):
             build_stream_config({"subscribers": [{"filterOperator": "XOR"}]})
+
+    def test_maps_fib_modes(self) -> None:
+        config = build_stream_config(
+            {"subscribers": [{"kind": "FIB"}, {"kind": "fib_detail"}]}
+        )
+        self.assertEqual(
+            [StreamSubscriberKind.FIB, StreamSubscriberKind.FIB_DETAIL],
+            [group.kind for group in config.subscribers],
+        )
 
 
 class StreamInitialSnapshotTest(later.unittest.TestCase):
@@ -217,6 +230,24 @@ class StreamExpectationTest(later.unittest.TestCase):
             )
         )
         self.assertEqual("58\n", out.getvalue())
+
+    async def test_arm_loads_typed_fib_deltas(self) -> None:
+        client = AsyncMock()
+        client.armFibStreamSequenceExpectation.return_value = 59
+        expected = FibStreamSequenceExpectation(
+            subscriberId=1,
+            timeoutMs=1000,
+            deltas=[FibStreamDelta(fib=RouteDatabaseDelta(mplsRoutesToDelete=[101]))],
+        )
+        with tempfile.NamedTemporaryFile(mode="wb") as f:
+            f.write(serialize(expected, Protocol.JSON))
+            f.flush()
+            args = _parse_args(["stream-arm-expect", "--config", f.name])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(0, await cmd_stream_arm_expect(client, args))
+        client.armFibStreamSequenceExpectation.assert_awaited_once_with(expected)
+        self.assertEqual("59\n", out.getvalue())
 
     async def test_changes_one_subscriber_and_reads_recovery(self) -> None:
         client = AsyncMock()

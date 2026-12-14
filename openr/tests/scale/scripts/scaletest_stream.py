@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import shlex
 import subprocess
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -39,6 +40,7 @@ from typing import Any
 import yaml
 from openr.tests.scale.ScaleTestServer.thrift_types import (
     DutConnection,
+    FibStreamSequenceExpectation,
     LinkRef,
     StreamClientsConfig,
     StreamClientsStats,
@@ -52,10 +54,11 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamSequenceExpectation,
     StreamSubscriberChange,
     StreamSubscriberGroup,
+    StreamSubscriberKind,
     StreamValueExpectation,
 )
 from openr.thrift.KvStore.thrift_types import FilterOperator
-from thrift.python.serializer import Protocol, serialize
+from thrift.python.serializer import deserialize, Protocol, serialize
 
 # DUT counters of the Open/R KvStore stream protections.
 DEFAULT_COUNTER_REGEX = r"^subscribers\.kvstore"
@@ -81,6 +84,13 @@ def _filter_operator(value: Any) -> FilterOperator:
         raise ValueError("expected AND or OR") from ex
 
 
+def _subscriber_kind(value: Any) -> StreamSubscriberKind:
+    try:
+        return StreamSubscriberKind[str(value).upper()]
+    except KeyError as ex:
+        raise ValueError("expected KVSTORE, FIB, or FIB_DETAIL") from ex
+
+
 _SUBSCRIBER_FIELDS: dict[str, Callable[[Any], Any]] = {
     "count": int,
     "keyPrefixes": _str_list,
@@ -97,6 +107,7 @@ _SUBSCRIBER_FIELDS: dict[str, Callable[[Any], Any]] = {
     "captureInitialSnapshot": bool,
     "connectionGroup": str,
     "retainConnectionOnOverflow": bool,
+    "kind": _subscriber_kind,
 }
 
 _POLLER_FIELDS: dict[str, Callable[[Any], Any]] = {
@@ -397,7 +408,12 @@ def _parse_sequence_expectation(doc: Mapping[str, Any]) -> StreamSequenceExpecta
 async def cmd_stream_arm_expect(client: Any, args: argparse.Namespace) -> int:
     with open(args.config) as f:
         doc = yaml.safe_load(f)
-    if isinstance(doc, Mapping) and "publications" in doc:
+    if isinstance(doc, Mapping) and "deltas" in doc:
+        spec = deserialize(
+            FibStreamSequenceExpectation, json.dumps(doc).encode(), Protocol.JSON
+        )
+        observation_id = await client.armFibStreamSequenceExpectation(spec)
+    elif isinstance(doc, Mapping) and "publications" in doc:
         observation_id = await client.armStreamSequenceExpectation(
             _parse_sequence_expectation(doc)
         )

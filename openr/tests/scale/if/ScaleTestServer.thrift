@@ -9,6 +9,7 @@ package "meta.com/openr/tests/scale"
 
 include "openr/if/KvStore.thrift"
 include "openr/if/Network.thrift"
+include "openr/if/OpenrCtrl.thrift"
 include "openr/if/Types.thrift"
 include "thrift/annotation/thrift.thrift"
 
@@ -152,11 +153,17 @@ struct TestStatus {
 }
 
 /*
- * KvStore stream test clients on the DUT control port. Pollers and subscribers
+ * Stream test clients on the DUT control port. Pollers and subscribers
  * without a connectionGroup each open a separate connection.
  */
 
-// Identical subscribers on subscribeAndGetAreaKvStores.
+enum StreamSubscriberKind {
+  KVSTORE = 0,
+  FIB = 1,
+  FIB_DETAIL = 2,
+}
+
+// Identical subscribers on the selected Open/R RPC.
 struct StreamSubscriberGroup {
   1: i32 count = 1;
   // KeyDumpParams.keys, e.g. ["adj:", "prefix:"]. Empty = all keys.
@@ -191,6 +198,7 @@ struct StreamSubscriberGroup {
   14: optional string connectionGroup;
   // Wait for explicit recovery on the retained channel after overflow.
   15: bool retainConnectionOnOverflow = false;
+  16: StreamSubscriberKind kind = StreamSubscriberKind.KVSTORE;
 }
 
 // Identical pollers on getKvStoreKeyValsFilteredArea.
@@ -294,6 +302,7 @@ struct StreamSubscriberStats {
   16: string lastError;
   // Number of subscriptions and subscribe attempts per end reason.
   17: map<StreamEndReason, i32> endReasons;
+  18: StreamSubscriberKind kind = StreamSubscriberKind.KVSTORE;
 }
 
 struct StreamPollerStats {
@@ -323,6 +332,22 @@ struct StreamInitialSnapshot {
   1: StreamInitialSnapshotStatus status = StreamInitialSnapshotStatus.PENDING;
   // Set only on success. Contains all areas and entries returned by the DUT.
   2: list<KvStore.Publication> publications;
+  3: optional Types.RouteDatabase fib;
+  4: optional OpenrCtrl.RouteDatabaseDetail fibDetail;
+}
+
+union FibStreamDelta {
+  1: Types.RouteDatabaseDelta fib;
+  2: OpenrCtrl.RouteDatabaseDeltaDetail fibDetail;
+}
+
+struct FibStreamSequenceExpectation {
+  1: i32 subscriberId;
+  // Exact consecutive deltas, limited to 128 and 1 MiB in Compact size.
+  // Order is significant between deltas. Route lists are compared as bags.
+  // Normal FIB performance annotations are ignored.
+  2: list<FibStreamDelta> deltas;
+  3: i32 timeoutMs;
 }
 
 enum StreamOverflowRecoveryStatus {
@@ -711,6 +736,9 @@ service ScaleTestServer {
   i64 armStreamSequenceExpectation(1: StreamSequenceExpectation spec) throws (
     1: StreamClientError invalid,
   );
+  i64 armFibStreamSequenceExpectation(
+    1: FibStreamSequenceExpectation spec,
+  ) throws (1: StreamClientError invalid);
   StreamExpectationStatus getStreamExpectationStatus(
     1: i32 subscriberId,
     2: i64 id,

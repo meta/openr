@@ -136,6 +136,27 @@ Read the result with `scaletest stream-recovery --subscriber 0`.
 The tester calls `getMyNodeName` and subscribes on the retained connection.
 Set `captureInitialSnapshot: true` to include the replacement snapshot.
 
+Set `kind: FIB` or `kind: FIB_DETAIL` to subscribe to the corresponding
+Open/R FIB stream. Each subscriber has its own credit and cancellation.
+FIB subscribers use the same overflow recovery controls. With snapshot
+capture enabled, `stream-snapshot` returns the typed routes and next hops
+in `fib` or `fibDetail`.
+
+Arm an ordered FIB check with `stream-arm-expect --config <file>`. Use the
+Thrift field names in the file and choose the union entry for the subscriber.
+The tester compares the route contents and next hops in each delta. The order
+of the deltas matters. Read the verdict with `stream-expect`.
+
+```yaml
+subscriberId: 0
+timeoutMs: 5000
+deltas:
+  - fib:
+      mplsRoutesToDelete: [101]
+  - fib:
+      mplsRoutesToDelete: [102]
+```
+
 `stream-scenario <name>` starts the clients, runs one test, prints the stats
 and DUT counters after each phase, and stops the clients. `--dut-host` and
 `--dut-port` name the DUT; without them, the scenario uses the session DUT:

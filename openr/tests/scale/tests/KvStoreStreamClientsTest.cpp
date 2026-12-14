@@ -19,11 +19,13 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
 #include <fb303/BaseService.h>
 #include <folly/CancellationToken.h>
+#include <folly/IPAddress.h>
 #include <folly/SocketAddress.h>
 #include <folly/Synchronized.h>
 #include <folly/synchronization/SaturatingSemaphore.h>
@@ -49,6 +51,7 @@ using thrift::StreamEventKind;
 using thrift::StreamExpectationStatus;
 using thrift::StreamInitialSnapshotStatus;
 using thrift::StreamOverflowRecoveryStatus;
+using thrift::StreamSubscriberKind;
 using thrift::StreamSubscriberState;
 using StatsPredicate = std::function<bool(const thrift::StreamClientsStats&)>;
 
@@ -66,6 +69,39 @@ makePublication(const std::vector<std::string>& keys) {
     pub.keyVals()->emplace(key, std::move(value));
   }
   return pub;
+}
+
+std::string
+ipBytes(std::string_view text) {
+  const folly::IPAddress address{text};
+  return std::string(
+      reinterpret_cast<const char*>(address.bytes()), address.byteCount());
+}
+
+thrift::UnicastRoute
+fibRoute(
+    std::string_view destination, const std::vector<std::string>& nextHops) {
+  thrift::UnicastRoute route;
+  route.dest()->prefixAddress()->addr() = ipBytes(destination);
+  route.dest()->prefixLength() = 64;
+  for (const auto& address : nextHops) {
+    thrift::NextHopThrift hop;
+    hop.address()->addr() = ipBytes(address);
+    hop.address()->ifName() = "eth1";
+    route.nextHops()->push_back(std::move(hop));
+  }
+  return route;
+}
+
+thrift::UnicastRouteDetail
+detailRoute(thrift::UnicastRoute route) {
+  thrift::PrefixEntry bestRoute;
+  bestRoute.prefix() = *route.dest();
+  bestRoute.tags() = {"test-best"};
+  thrift::UnicastRouteDetail detail;
+  detail.unicastRoute() = std::move(route);
+  detail.bestRoute() = std::move(bestRoute);
+  return detail;
 }
 
 // The Thrift Compact size estimate Open/R uses for its stream limits.
@@ -136,6 +172,57 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     co_return std::make_unique<std::string>("fake-node");
   }
 
+  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+      thrift::RouteDatabase,
+      thrift::RouteDatabaseDelta>>
+  co_subscribeAndGetFib() override {
+    auto state = state_.wlock();
+    co_return {state->fibSnapshot, makeFibStream(state->fib)};
+  }
+
+  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+      thrift::RouteDatabaseDetail,
+      thrift::RouteDatabaseDeltaDetail>>
+  co_subscribeAndGetFibDetail() override {
+    auto state = state_.wlock();
+    co_return {state->detailSnapshot, makeFibStream(state->detail)};
+  }
+
+  void
+  setFibSnapshots(
+      thrift::RouteDatabase normal, thrift::RouteDatabaseDetail detail) {
+    state_.withWLock([&](auto& state) {
+      state.fibSnapshot = std::move(normal);
+      state.detailSnapshot = std::move(detail);
+    });
+  }
+
+  void
+  publishFib(thrift::RouteDatabaseDelta delta) {
+    state_.rlock()->fib.publisher->next(std::move(delta));
+  }
+
+  void
+  publishFibDetail(thrift::RouteDatabaseDeltaDetail delta) {
+    state_.rlock()->detail.publisher->next(std::move(delta));
+  }
+
+  void
+  overflowFibDetail() {
+    auto detail = state_.withWLock([](auto& state) {
+      return std::exchange(state.detail.publisher, std::nullopt);
+    });
+    std::move(detail.value())
+        .complete(
+            folly::make_exception_wrapper<std::runtime_error>(
+                "FIB stream queue limit exceeded"));
+  }
+
+  std::vector<std::string>
+  detailPeerAddresses() const {
+    return state_.rlock()->detail.addresses;
+  }
+
   folly::coro::Task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
@@ -189,6 +276,17 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     const auto numStreams = state_.rlock()->publishers.size();
     for (size_t i = 0; i < numStreams; ++i) {
       complete(i);
+    }
+    auto [normal, detail] = state_.withWLock([](auto& state) {
+      return std::pair{
+          std::exchange(state.fib.publisher, std::nullopt),
+          std::exchange(state.detail.publisher, std::nullopt)};
+    });
+    if (normal) {
+      std::move(*normal).complete();
+    }
+    if (detail) {
+      std::move(*detail).complete();
     }
   }
 
@@ -248,6 +346,23 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   }
 
  private:
+  template <typename Delta>
+  struct FibPublisher {
+    std::optional<apache::thrift::ServerStreamPublisher<Delta>> publisher;
+    std::vector<std::string> addresses;
+  };
+
+  template <typename Delta>
+  apache::thrift::ServerStream<Delta>
+  makeFibStream(FibPublisher<Delta>& slot) {
+    auto [stream, publisher] =
+        apache::thrift::ServerStream<Delta>::createPublisher(
+            [this] { streamEnded_.post(); });
+    slot.publisher = std::move(publisher);
+    slot.addresses.push_back(peerAddress());
+    return std::move(stream);
+  }
+
   struct State {
     int rejects{0};
     std::optional<std::vector<thrift::Publication>> initialPublications;
@@ -259,6 +374,10 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     std::vector<std::set<std::string>> subscribeAreas;
     std::vector<thrift::KeyDumpParams> pollFilters;
     std::vector<std::string> counterRegexes;
+    thrift::RouteDatabase fibSnapshot;
+    thrift::RouteDatabaseDetail detailSnapshot;
+    FibPublisher<thrift::RouteDatabaseDelta> fib;
+    FibPublisher<thrift::RouteDatabaseDeltaDetail> detail;
   };
 
   std::string
@@ -1091,6 +1210,139 @@ TEST_F(KvStoreStreamClientsTest, ReportsRejectedSameConnectionRecovery) {
   ASSERT_TRUE(result.error());
   EXPECT_THAT(*result.error(), testing::HasSubstr("too many subscribers"));
   EXPECT_EQ(2, *subscriber(0).subscribeAttempts());
+  EXPECT_EQ(1, *subscriber(0).subscriptions());
+}
+
+TEST_F(KvStoreStreamClientsTest, ObservesFibRoutesAndRecoversDetailedStream) {
+  startServer();
+  const auto before = fibRoute("2001:db8:1::", {"fe80::1"});
+  thrift::RouteDatabase normalSnapshot;
+  normalSnapshot.unicastRoutes() = {before};
+  thrift::RouteDatabaseDetail detailSnapshot;
+  detailSnapshot.unicastRoutes() = {detailRoute(before)};
+  fake_->setFibSnapshots(normalSnapshot, detailSnapshot);
+
+  thrift::StreamSubscriberGroup normal;
+  normal.kind() = StreamSubscriberKind::FIB;
+  normal.captureInitialSnapshot() = true;
+  thrift::StreamSubscriberGroup detail = normal;
+  detail.kind() = StreamSubscriberKind::FIB_DETAIL;
+  detail.bufferSize() = 0;
+  detail.stalled() = true;
+  detail.retainConnectionOnOverflow() = true;
+  auto config = makeConfig(normal);
+  config.subscribers()->push_back(detail);
+  startClients(config);
+  ASSERT_TRUE(waitForStreaming());
+  ASSERT_TRUE(waitForSubscriber(1, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::STALLED;
+  }));
+
+  auto first = clients_->getInitialSnapshot(0);
+  auto second = clients_->getInitialSnapshot(1);
+  EXPECT_EQ(StreamInitialSnapshotStatus::CAPTURED, *first.status());
+  EXPECT_EQ(StreamInitialSnapshotStatus::CAPTURED, *second.status());
+  ASSERT_TRUE(first.fib());
+  ASSERT_TRUE(second.fibDetail());
+  EXPECT_EQ(normalSnapshot, *first.fib());
+  EXPECT_EQ(detailSnapshot, *second.fibDetail());
+
+  const auto added = fibRoute("2001:db8:2::", {"fe80::1", "fe80::2"});
+  thrift::RouteDatabaseDelta add;
+  add.unicastRoutesToUpdate() = {added};
+  thrift::RouteDatabaseDelta remove;
+  remove.unicastRoutesToDelete() = {*before.dest()};
+  thrift::FibStreamDelta expectedAdd;
+  expectedAdd.set_fib(add);
+  thrift::FibStreamDelta expectedRemove;
+  expectedRemove.set_fib(remove);
+  thrift::FibStreamSequenceExpectation expect;
+  expect.subscriberId() = 1;
+  expect.timeoutMs() = 10000;
+  expect.deltas() = {expectedAdd, expectedRemove};
+  EXPECT_THROW(
+      clients_->armFibSequenceExpectation(expect), std::invalid_argument);
+  expect.subscriberId() = 0;
+  const auto normalId = clients_->armFibSequenceExpectation(expect);
+
+  std::reverse(
+      add.unicastRoutesToUpdate()->front().nextHops()->begin(),
+      add.unicastRoutesToUpdate()->front().nextHops()->end());
+  fake_->publishFib(add);
+  fake_->publishFib(remove);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 2; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::SATISFIED,
+      clients_->getExpectationStatus(0, normalId));
+
+  fake_->overflowFibDetail();
+  auto resume = makeChange({1});
+  resume.stalled() = false;
+  clients_->change(resume);
+  ASSERT_TRUE(waitForSubscriber(1, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::AWAITING_RECOVERY;
+  }));
+  EXPECT_EQ(1, *subscriber(0).subscriptions());
+  EXPECT_EQ(StreamEndReason::OVERFLOW, *subscriber(1).lastEndReason());
+
+  detailSnapshot.unicastRoutes() = {detailRoute(added)};
+  fake_->setFibSnapshots(normalSnapshot, detailSnapshot);
+  auto recover = makeChange({1});
+  recover.recoverOnSameConnection() = true;
+  clients_->change(recover);
+  ASSERT_TRUE(waitForSubscriptions(1, 2));
+  const auto recovery = clients_->getOverflowRecovery(1);
+  EXPECT_EQ(StreamOverflowRecoveryStatus::SUCCEEDED, *recovery.status());
+  ASSERT_TRUE(recovery.snapshot());
+  ASSERT_TRUE(recovery.snapshot()->fibDetail());
+  EXPECT_EQ(detailSnapshot, *recovery.snapshot()->fibDetail());
+  const auto addresses = fake_->detailPeerAddresses();
+  ASSERT_EQ(2, addresses.size());
+  EXPECT_FALSE(addresses.front().empty());
+  EXPECT_EQ(addresses.front(), addresses.back());
+  EXPECT_EQ(
+      std::vector<std::string>{addresses.front()},
+      fake_->nodeNameProbeAddresses());
+
+  auto detailedRoute = detailRoute(added);
+  thrift::RouteDatabaseDeltaDetail detailDelta;
+  detailDelta.unicastRoutesToUpdate() = {detailedRoute};
+  thrift::FibStreamDelta expectedDetail;
+  expectedDetail.set_fibDetail(detailDelta);
+  expect.subscriberId() = 1;
+  expect.deltas() = {expectedDetail};
+  const auto detailId = clients_->armFibSequenceExpectation(expect);
+  fake_->publishFibDetail(detailDelta);
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::SATISFIED,
+      clients_->getExpectationStatus(1, detailId));
+
+  const auto wrongHopId = clients_->armFibSequenceExpectation(expect);
+  detailDelta.unicastRoutesToUpdate()
+      ->front()
+      .unicastRoute()
+      ->nextHops()
+      ->front()
+      .address()
+      ->ifName() = "eth2";
+  fake_->publishFibDetail(detailDelta);
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 2; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::UNEXPECTED_EVENT,
+      clients_->getExpectationStatus(1, wrongHopId));
+  auto cancel = makeChange({1});
+  cancel.cancel() = true;
+  clients_->change(cancel);
+  ASSERT_TRUE(waitForSubscriber(1, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::STOPPED;
+  }));
+  fake_->publishFib(add);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 3; }));
   EXPECT_EQ(1, *subscriber(0).subscriptions());
 }
 

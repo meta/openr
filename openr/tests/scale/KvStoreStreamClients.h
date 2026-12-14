@@ -78,6 +78,8 @@ class KvStoreStreamClients {
   // One observation slot per subscriber. A new arm replaces a terminal slot.
   int64_t armExpectation(const thrift::StreamExpectation& spec);
   int64_t armSequenceExpectation(const thrift::StreamSequenceExpectation& spec);
+  int64_t armFibSequenceExpectation(
+      const thrift::FibStreamSequenceExpectation& spec);
   thrift::StreamExpectationStatus getExpectationStatus(
       int32_t subscriberId, int64_t id);
 

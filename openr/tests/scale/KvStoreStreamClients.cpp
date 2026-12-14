@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -18,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -52,10 +54,17 @@ struct StreamConnection {
   std::weak_ptr<OpenrCtrlCppClient> client;
 };
 
+using StreamSnapshot = std::variant<
+    std::vector<thrift::Publication>,
+    thrift::RouteDatabase,
+    thrift::RouteDatabaseDetail>;
+
 struct StreamSubscriber {
   struct Observation {
-    using Spec = std::
-        variant<thrift::StreamExpectation, thrift::StreamSequenceExpectation>;
+    using Spec = std::variant<
+        thrift::StreamExpectation,
+        thrift::StreamSequenceExpectation,
+        thrift::FibStreamSequenceExpectation>;
     int64_t id;
     Spec spec;
     std::chrono::steady_clock::time_point deadline;
@@ -85,6 +94,7 @@ struct StreamSubscriber {
   };
 
   int32_t id{0};
+  thrift::StreamSubscriberKind kind{thrift::StreamSubscriberKind::KVSTORE};
   thrift::KeyDumpParams filter;
   std::set<std::string> areas;
   int32_t reconnectDelayMs{0};
@@ -110,12 +120,14 @@ namespace {
 
 using detail::OpenrCtrlCppClient;
 using detail::StreamPoller;
+using detail::StreamSnapshot;
 using detail::StreamSubscriber;
 using thrift::StreamEndReason;
 using thrift::StreamEventKind;
 using thrift::StreamExpectationStatus;
 using thrift::StreamInitialSnapshotStatus;
 using thrift::StreamOverflowRecoveryStatus;
+using thrift::StreamSubscriberKind;
 using thrift::StreamSubscriberState;
 using Clock = std::chrono::steady_clock;
 using Notify = std::function<void()>;
@@ -154,10 +166,11 @@ elapsedMs(Clock::time_point start) {
       .count();
 }
 
+template <typename Payload>
 int64_t
-serializedSize(const thrift::Publication& pub) {
+serializedSize(const Payload& payload) {
   apache::thrift::CompactProtocolWriter writer;
-  return pub.serializedSizeZC(&writer);
+  return payload.serializedSizeZC(&writer);
 }
 
 int64_t
@@ -207,6 +220,19 @@ validateConfig(const thrift::StreamClientsConfig& config) {
     if (group.connectionGroup() && group.connectionGroup()->empty()) {
       throw std::invalid_argument(
           "subscribers.connectionGroup must be nonempty");
+    }
+    if (*group.kind() != StreamSubscriberKind::KVSTORE &&
+        *group.kind() != StreamSubscriberKind::FIB &&
+        *group.kind() != StreamSubscriberKind::FIB_DETAIL) {
+      throw std::invalid_argument("Unknown subscriber kind");
+    }
+    if (*group.kind() != StreamSubscriberKind::KVSTORE &&
+        (!group.keyPrefixes()->empty() || !group.areas()->empty() ||
+         group.senderId() || !*group.ignoreTtl() ||
+         !group.originatorIds()->empty() || group.filterOperator() ||
+         *group.doNotPublishValue())) {
+      throw std::invalid_argument(
+          "KvStore filters require a KVSTORE subscriber");
     }
     if (*group.captureInitialSnapshot()) {
       initialSnapshotSubscribers += *group.count();
@@ -345,8 +371,10 @@ matchesPublication(
       });
 }
 
+template <typename Message, typename Matcher>
 void
-observeMessage(StreamSubscriber& sub, const thrift::Publication& pub) {
+observeMessage(
+    StreamSubscriber& sub, const Message& message, const Matcher& match) {
   const auto id = sub.observing.load(std::memory_order_acquire);
   if (id == 0) {
     return;
@@ -358,25 +386,103 @@ observeMessage(StreamSubscriber& sub, const thrift::Publication& pub) {
       Clock::now() >= observation->deadline) {
     return;
   }
+  const auto status = match(*observation, message);
+  if (status != StreamExpectationStatus::PENDING) {
+    finishObservation(sub, *control, status);
+  }
+}
+
+StreamExpectationStatus
+matchPublication(
+    StreamSubscriber::Observation& observation,
+    const thrift::Publication& pub) {
   if (const auto* event =
-          std::get_if<thrift::StreamExpectation>(&observation->spec)) {
+          std::get_if<thrift::StreamExpectation>(&observation.spec)) {
     if (matchesPublication(*event, pub)) {
-      finishObservation(
-          sub,
-          *control,
-          *event->absent() ? StreamExpectationStatus::UNEXPECTED_EVENT
-                           : StreamExpectationStatus::SATISFIED);
+      return *event->absent() ? StreamExpectationStatus::UNEXPECTED_EVENT
+                              : StreamExpectationStatus::SATISFIED;
     }
-    return;
+    return StreamExpectationStatus::PENDING;
   }
   const auto& publications =
-      *std::get<thrift::StreamSequenceExpectation>(observation->spec)
+      *std::get<thrift::StreamSequenceExpectation>(observation.spec)
            .publications();
-  if (!matchesPublication(publications.at(observation->nextPublication), pub)) {
-    finishObservation(sub, *control, StreamExpectationStatus::UNEXPECTED_EVENT);
-  } else if (++observation->nextPublication == publications.size()) {
-    finishObservation(sub, *control, StreamExpectationStatus::SATISFIED);
+  if (!matchesPublication(publications.at(observation.nextPublication), pub)) {
+    return StreamExpectationStatus::UNEXPECTED_EVENT;
   }
+  return ++observation.nextPublication == publications.size()
+      ? StreamExpectationStatus::SATISFIED
+      : StreamExpectationStatus::PENDING;
+}
+
+bool
+matchesRoute(
+    const thrift::UnicastRoute& expected, const thrift::UnicastRoute& actual) {
+  return *expected.dest() == *actual.dest() &&
+      expected.adminDistance().to_optional() ==
+      actual.adminDistance().to_optional() &&
+      expected.counterID().to_optional() == actual.counterID().to_optional() &&
+      std::ranges::is_permutation(*expected.nextHops(), *actual.nextHops());
+}
+
+bool
+matchesRoute(
+    const thrift::MplsRoute& expected, const thrift::MplsRoute& actual) {
+  return *expected.topLabel() == *actual.topLabel() &&
+      expected.adminDistance().to_optional() ==
+      actual.adminDistance().to_optional() &&
+      std::ranges::is_permutation(*expected.nextHops(), *actual.nextHops());
+}
+
+bool
+matchesRoute(
+    const thrift::UnicastRouteDetail& expected,
+    const thrift::UnicastRouteDetail& actual) {
+  return matchesRoute(*expected.unicastRoute(), *actual.unicastRoute()) &&
+      expected.bestRoute().to_optional() == actual.bestRoute().to_optional();
+}
+
+bool
+matchesRoute(
+    const thrift::MplsRouteDetail& expected,
+    const thrift::MplsRouteDetail& actual) {
+  return matchesRoute(*expected.mplsRoute(), *actual.mplsRoute());
+}
+
+template <typename Delta>
+StreamExpectationStatus
+matchFibDelta(StreamSubscriber::Observation& observation, const Delta& actual) {
+  const auto& deltas =
+      *std::get<thrift::FibStreamSequenceExpectation>(observation.spec)
+           .deltas();
+  const auto& expectedUnion = deltas.at(observation.nextPublication);
+  const auto& expected = [&]() -> const Delta& {
+    if constexpr (std::is_same_v<Delta, thrift::RouteDatabaseDelta>) {
+      return *expectedUnion.fib();
+    } else {
+      return *expectedUnion.fibDetail();
+    }
+  }();
+  const auto sameRoute = [](const auto& l, const auto& r) {
+    return matchesRoute(l, r);
+  };
+  if (!std::ranges::is_permutation(
+          *expected.unicastRoutesToUpdate(),
+          *actual.unicastRoutesToUpdate(),
+          sameRoute) ||
+      !std::ranges::is_permutation(
+          *expected.mplsRoutesToUpdate(),
+          *actual.mplsRoutesToUpdate(),
+          sameRoute) ||
+      !std::ranges::is_permutation(
+          *expected.unicastRoutesToDelete(), *actual.unicastRoutesToDelete()) ||
+      !std::ranges::is_permutation(
+          *expected.mplsRoutesToDelete(), *actual.mplsRoutesToDelete())) {
+    return StreamExpectationStatus::UNEXPECTED_EVENT;
+  }
+  return ++observation.nextPublication == deltas.size()
+      ? StreamExpectationStatus::SATISFIED
+      : StreamExpectationStatus::PENDING;
 }
 
 void
@@ -494,7 +600,7 @@ recordEnd(
 void
 recordSnapshot(
     StreamSubscriber& sub,
-    std::vector<thrift::Publication>& snapshot,
+    StreamSnapshot snapshot,
     int64_t latencyMs,
     const folly::CancellationToken& cancel,
     const folly::CancellationToken& reconnect,
@@ -502,9 +608,19 @@ recordSnapshot(
     const Notify& notify) {
   int64_t bytes{0};
   int64_t keys{0};
-  for (const auto& pub : snapshot) {
-    bytes += serializedSize(pub);
-    keys += numKeys(pub);
+  const auto* pubs = std::get_if<std::vector<thrift::Publication>>(&snapshot);
+  if (pubs) {
+    for (const auto& pub : *pubs) {
+      bytes += serializedSize(pub);
+      keys += numKeys(pub);
+    }
+  } else if (const auto* fib = std::get_if<thrift::RouteDatabase>(&snapshot)) {
+    bytes = serializedSize(*fib);
+    keys = fib->unicastRoutes()->size() + fib->mplsRoutes()->size();
+  } else {
+    const auto& detail = std::get<thrift::RouteDatabaseDetail>(snapshot);
+    bytes = serializedSize(detail);
+    keys = detail.unicastRoutes()->size() + detail.mplsRoutes()->size();
   }
   sub.control.withWLock([&](auto& control) {
     if (cancel.isCancellationRequested() ||
@@ -512,8 +628,10 @@ recordSnapshot(
       return;
     }
     control.snapshotAreas.clear();
-    for (const auto& pub : snapshot) {
-      control.snapshotAreas.insert(*pub.area());
+    if (pubs) {
+      for (const auto& pub : *pubs) {
+        control.snapshotAreas.insert(*pub.area());
+      }
     }
     control.live = true;
     auto* captured =
@@ -530,12 +648,20 @@ recordSnapshot(
         *captured->status() != StreamInitialSnapshotStatus::PENDING) {
       return;
     }
-    if (snapshot.size() > kMaxInitialSnapshotPublications ||
+    if ((pubs && pubs->size() > kMaxInitialSnapshotPublications) ||
         keys > kMaxInitialSnapshotKeys || bytes > kMaxInitialSnapshotBytes) {
       captured->status() = StreamInitialSnapshotStatus::LIMIT_EXCEEDED;
       return;
     }
-    captured->publications() = std::move(snapshot);
+    if (pubs) {
+      captured->publications() =
+          std::get<std::vector<thrift::Publication>>(std::move(snapshot));
+    } else if (auto* fib = std::get_if<thrift::RouteDatabase>(&snapshot)) {
+      captured->fib() = std::move(*fib);
+    } else {
+      captured->fibDetail() =
+          std::get<thrift::RouteDatabaseDetail>(std::move(snapshot));
+    }
     captured->status() = StreamInitialSnapshotStatus::CAPTURED;
   });
   updateStats(sub.stats, notify, [&](auto& stats) {
@@ -546,13 +672,22 @@ recordSnapshot(
   });
 }
 
+template <typename Message>
 void
 recordMessage(
-    StreamSubscriber& sub,
-    const thrift::Publication& pub,
-    const Notify& notify) {
-  const auto bytes = serializedSize(pub);
-  const auto keys = numKeys(pub);
+    StreamSubscriber& sub, const Message& message, const Notify& notify) {
+  const auto bytes = serializedSize(message);
+  const auto keys = [&] {
+    if constexpr (std::is_same_v<Message, thrift::Publication>) {
+      return numKeys(message);
+    } else {
+      return static_cast<int64_t>(
+          message.unicastRoutesToUpdate()->size() +
+          message.unicastRoutesToDelete()->size() +
+          message.mplsRoutesToUpdate()->size() +
+          message.mplsRoutesToDelete()->size());
+    }
+  }();
   updateStats(sub.stats, notify, [&](auto& stats) {
     stats.messagesReceived() = stats.messagesReceived().value() + 1;
     stats.bytesReceived() = stats.bytesReceived().value() + bytes;
@@ -599,6 +734,51 @@ waitReadDelay(StreamSubscriber& sub, folly::CancellationToken cancel) {
   }
 }
 
+template <typename Subscribe, typename Match>
+folly::coro::Task<StreamEndReason>
+readSubscription(
+    StreamSubscriber& sub,
+    const Notify& notify,
+    folly::CancellationToken cancel,
+    const folly::CancellationToken& reconnect,
+    const std::optional<std::string>& recoveryNode,
+    Subscribe subscribe,
+    Match match) {
+  const auto start = Clock::now();
+  auto response = co_await folly::coro::co_awaitTry(
+      folly::coro::co_withCancellation(cancel, subscribe()));
+  if (response.hasException()) {
+    co_return recordEnd(sub, response.exception(), notify);
+  }
+  if (cancel.isCancellationRequested()) {
+    co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
+  }
+  auto stream = std::move(response->stream).toAsyncGenerator();
+  recordSnapshot(
+      sub,
+      std::move(response->response),
+      elapsedMs(start),
+      cancel,
+      reconnect,
+      recoveryNode,
+      notify);
+  while (co_await waitWhileStalled(sub, cancel, notify)) {
+    auto message = co_await folly::coro::co_awaitTry(
+        folly::coro::co_withCancellation(cancel, stream.next()));
+    if (message.hasException()) {
+      co_return recordEnd(sub, message.exception(), notify);
+    }
+    auto& next = message.value();
+    if (!next.has_value()) {
+      co_return recordEnd(sub, StreamEndReason::COMPLETED, "", notify);
+    }
+    observeMessage(sub, *next, match);
+    recordMessage(sub, *next, notify);
+    co_await waitReadDelay(sub, cancel);
+  }
+  co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
+}
+
 /*
  * One subscription: subscribe RPC, then stream reads until the stream ends,
  * the subscriber is stopped or a reconnect is requested.
@@ -615,47 +795,42 @@ subscribeOnce(
   if (cancel.isCancellationRequested()) {
     co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
   }
-  const auto bufferSize = sub.control.rlock()->bufferSize;
-
   apache::thrift::RpcOptions options;
   options.setTimeout(kRpcTimeout);
-  options.setChunkBufferSize(bufferSize);
-  const auto start = Clock::now();
-  auto response = co_await folly::coro::co_awaitTry(
-      folly::coro::co_withCancellation(
-          cancel,
-          client.co_subscribeAndGetAreaKvStores(
-              options, sub.filter, sub.areas)));
-  if (response.hasException()) {
-    co_return recordEnd(sub, response.exception(), notify);
+  options.setChunkBufferSize(sub.control.rlock()->bufferSize);
+  switch (sub.kind) {
+  case StreamSubscriberKind::KVSTORE:
+    co_return co_await readSubscription(
+        sub,
+        notify,
+        cancel,
+        reconnect,
+        recoveryNode,
+        [&] {
+          return client.co_subscribeAndGetAreaKvStores(
+              options, sub.filter, sub.areas);
+        },
+        matchPublication);
+  case StreamSubscriberKind::FIB:
+    co_return co_await readSubscription(
+        sub,
+        notify,
+        cancel,
+        reconnect,
+        recoveryNode,
+        [&] { return client.co_subscribeAndGetFib(options); },
+        matchFibDelta<thrift::RouteDatabaseDelta>);
+  case StreamSubscriberKind::FIB_DETAIL:
+    co_return co_await readSubscription(
+        sub,
+        notify,
+        cancel,
+        reconnect,
+        recoveryNode,
+        [&] { return client.co_subscribeAndGetFibDetail(options); },
+        matchFibDelta<thrift::RouteDatabaseDeltaDetail>);
   }
-  if (cancel.isCancellationRequested()) {
-    co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
-  }
-  auto stream = std::move(response->stream).toAsyncGenerator();
-  recordSnapshot(
-      sub,
-      response->response,
-      elapsedMs(start),
-      cancel,
-      reconnect,
-      recoveryNode,
-      notify);
-  while (co_await waitWhileStalled(sub, cancel, notify)) {
-    auto message = co_await folly::coro::co_awaitTry(
-        folly::coro::co_withCancellation(cancel, stream.next()));
-    if (message.hasException()) {
-      co_return recordEnd(sub, message.exception(), notify);
-    }
-    auto& next = message.value();
-    if (!next.has_value()) {
-      co_return recordEnd(sub, StreamEndReason::COMPLETED, "", notify);
-    }
-    observeMessage(sub, *next);
-    recordMessage(sub, *next, notify);
-    co_await waitReadDelay(sub, cancel);
-  }
-  co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
+  throw std::invalid_argument("Unknown subscriber kind");
 }
 
 void
@@ -888,6 +1063,7 @@ std::unique_ptr<StreamSubscriber>
 makeSubscriber(int32_t id, const thrift::StreamSubscriberGroup& group) {
   auto sub = std::make_unique<StreamSubscriber>();
   sub->id = id;
+  sub->kind = *group.kind();
   sub->filter.keys() = *group.keyPrefixes();
   sub->filter.originatorIds() = *group.originatorIds();
   if (group.filterOperator().has_value()) {
@@ -911,6 +1087,7 @@ makeSubscriber(int32_t id, const thrift::StreamSubscriberGroup& group) {
   });
   sub->stats.withWLock([&](auto& stats) {
     stats.id() = id;
+    stats.kind() = sub->kind;
     stats.readDelayMs() = *group.readDelayMs();
     stats.bufferSize() = *group.bufferSize();
     stats.stalled() = *group.stalled();
@@ -1109,6 +1286,9 @@ KvStoreStreamClients::getSubscriber(int32_t subscriberId) const {
 int64_t
 KvStoreStreamClients::armExpectation(const thrift::StreamExpectation& spec) {
   auto& sub = getSubscriber(*spec.subscriberId());
+  if (sub.kind != StreamSubscriberKind::KVSTORE) {
+    throw std::invalid_argument("Expected a KvStore subscriber");
+  }
   if (spec.area()->empty() || spec.key()->empty()) {
     throw std::invalid_argument("Expect an exact, nonempty area and key");
   }
@@ -1146,6 +1326,9 @@ int64_t
 KvStoreStreamClients::armSequenceExpectation(
     const thrift::StreamSequenceExpectation& spec) {
   auto& sub = getSubscriber(*spec.subscriberId());
+  if (sub.kind != StreamSubscriberKind::KVSTORE) {
+    throw std::invalid_argument("Expected a KvStore subscriber");
+  }
   validateObservationTimeout(*spec.timeoutMs());
   const auto& publications = *spec.publications();
   if (publications.empty() || publications.size() > kMaxExpectedPublications) {
@@ -1172,6 +1355,36 @@ KvStoreStreamClients::armSequenceExpectation(
   }
   for (const auto& pub : publications) {
     validateObservationArea(sub, *control, *pub.area());
+  }
+  return beginObservation(sub, *control, spec, *spec.timeoutMs());
+}
+
+int64_t
+KvStoreStreamClients::armFibSequenceExpectation(
+    const thrift::FibStreamSequenceExpectation& spec) {
+  auto& sub = getSubscriber(*spec.subscriberId());
+  if (sub.kind == StreamSubscriberKind::KVSTORE) {
+    throw std::invalid_argument("Expected a FIB subscriber");
+  }
+  validateObservationTimeout(*spec.timeoutMs());
+  const auto& deltas = *spec.deltas();
+  if (deltas.empty() || deltas.size() > kMaxExpectedPublications) {
+    throw std::invalid_argument("An ordered expectation needs 1..128 deltas");
+  }
+  if (serializedSize(spec) > kMaxSequenceExpectationBytes) {
+    throw std::invalid_argument("An ordered expectation must fit in 1 MiB");
+  }
+  const auto type = sub.kind == StreamSubscriberKind::FIB
+      ? thrift::FibStreamDelta::Type::fib
+      : thrift::FibStreamDelta::Type::fibDetail;
+  if (!std::ranges::all_of(deltas, [type](const auto& item) {
+        return item.getType() == type;
+      })) {
+    throw std::invalid_argument("Delta type does not match subscriber kind");
+  }
+  auto control = sub.control.wlock();
+  if (!control->live) {
+    throw std::invalid_argument("Subscriber has no live subscription");
   }
   return beginObservation(sub, *control, spec, *spec.timeoutMs());
 }

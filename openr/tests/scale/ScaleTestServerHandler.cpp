@@ -581,6 +581,20 @@ ScaleTestServerHandler::sync_armStreamSequenceExpectation(
   }
 }
 
+int64_t
+ScaleTestServerHandler::sync_armFibStreamSequenceExpectation(
+    std::unique_ptr<thrift::FibStreamSequenceExpectation> spec) {
+  auto clients = streamClients_.rlock();
+  if (!*clients) {
+    throw makeStreamClientError("Stream clients are not running");
+  }
+  try {
+    return (*clients)->armFibSequenceExpectation(*spec);
+  } catch (const std::invalid_argument& ex) {
+    throw makeStreamClientError(ex.what());
+  }
+}
+
 thrift::StreamExpectationStatus
 ScaleTestServerHandler::sync_getStreamExpectationStatus(
     int32_t subscriberId, int64_t id) {
