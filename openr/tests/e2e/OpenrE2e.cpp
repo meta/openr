@@ -271,14 +271,20 @@ OpenrE2eLab::setInterfaceAddress(
 }
 
 void
-OpenrE2eLab::Impl::restartPeerDiscovery(const std::string& name) {
+OpenrE2eLab::Impl::setPeerSparkAvailable(
+    const std::string& name, bool available) {
   requireStarted();
-  peer(name).synthetic->setOperational(/*operational=*/true);
+  peer(name).synthetic->setOperational(available);
+}
+
+void
+OpenrE2eLab::setPeerSparkAvailable(const std::string& name, bool available) {
+  impl_->setPeerSparkAvailable(name, available);
 }
 
 void
 OpenrE2eLab::restartPeerDiscovery(const std::string& name) {
-  impl_->restartPeerDiscovery(name);
+  setPeerSparkAvailable(name, /*available=*/true);
 }
 
 void

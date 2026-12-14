@@ -60,6 +60,8 @@ class OpenrE2eLab final {
   void setInterfaceAddress(
       const std::string& peer, const std::string& address, bool isPresent);
   void restartPeerDiscovery(const std::string& peer);
+  // Change Spark transmission only. Keep carrier and KvStore up.
+  void setPeerSparkAvailable(const std::string& peer, bool available);
   void setLinkState(const std::string& link, bool isUp);
   void setPeerState(const std::string& node, bool isUp);
   void beginPeerGracefulRestart(const std::string& peer);
