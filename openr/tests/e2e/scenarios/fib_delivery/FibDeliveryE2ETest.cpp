@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -158,6 +159,95 @@ TEST_F(FibDeliveryE2ETest, WriteRecoveryRetriesLatestAddAndOldDelete) {
   EXPECT_TRUE(lab_.awaitProgrammedRoute(kLatestPrefix, {kPeer}, kSnapshot));
   EXPECT_TRUE(lab_.awaitRouteAbsent(kOldPrefix, kSnapshot));
   EXPECT_TRUE(lab_.awaitRouteAbsent(kSupersededPrefix, kSnapshot));
+}
+
+TEST(FibDeliveryRecoveryE2ETest, RejectedRestartSyncReplaysLatestRouteSet) {
+  constexpr char kControlPeer[] = "control";
+  constexpr char kControlPrefix[] = "2001:db8:b0::/64";
+  constexpr char kMarker[] = "2001:db8:c0::/64";
+  constexpr auto kSnapshot = std::chrono::milliseconds::zero();
+  OpenrE2eLab lab{"dut"};
+  lab.addPeer(kPeer);
+  lab.addPeer(kControlPeer);
+  lab.startFibServiceObservation();
+  lab.start();
+  ASSERT_TRUE(lab.awaitAdjacency(kPeer, /*isUp=*/true, kTimeout));
+  ASSERT_TRUE(lab.awaitAdjacency(kControlPeer, /*isUp=*/true, kTimeout));
+
+  const auto initialDeadline = Clock::now() + kTimeout;
+  auto initial = awaitCallBefore(lab, initialDeadline);
+  while (initial && initial->method != "syncFib") {
+    initial = awaitCallBefore(lab, initialDeadline);
+  }
+  ASSERT_TRUE(initial);
+  ASSERT_TRUE(initial->accepted);
+  lab.advertisePrefix(kPeer, kOldPrefix);
+  lab.advertisePrefix(kControlPeer, kControlPrefix);
+  ASSERT_TRUE(lab.awaitProgrammedRoute(kOldPrefix, {kPeer}, kTimeout));
+  ASSERT_TRUE(
+      lab.awaitProgrammedRoute(kControlPrefix, {kControlPeer}, kTimeout));
+
+  lab.startFibServiceObservation();
+  lab.setFibServiceWriteHealthy(/*isHealthy=*/false);
+  lab.restartFibService();
+  const auto rejected = lab.awaitFibServiceCall(kTimeout);
+  ASSERT_TRUE(rejected);
+  ASSERT_EQ("syncFib", rejected->method);
+  EXPECT_EQ(kFibClient, rejected->clientId);
+  ASSERT_FALSE(rejected->accepted);
+  EXPECT_TRUE(rejected->failedAddPrefixes.empty());
+  EXPECT_TRUE(rejected->failedDeletePrefixes.empty());
+  EXPECT_EQ(
+      (std::set<std::string>{kOldPrefix, kControlPrefix}),
+      (std::set<std::string>{
+          rejected->prefixes.begin(), rejected->prefixes.end()}));
+
+  lab.withdrawPrefix(kPeer, kOldPrefix);
+  lab.advertisePrefix(kPeer, kLatestPrefix);
+  const std::set<std::string> latest{kLatestPrefix, kControlPrefix};
+  const auto updateDeadline = Clock::now() + kTimeout;
+  for (;;) {
+    const auto call = awaitCallBefore(lab, updateDeadline);
+    ASSERT_TRUE(call) << "No failed full sync with the new desired routes";
+    ASSERT_EQ("syncFib", call->method);
+    ASSERT_FALSE(call->accepted);
+    if (std::set<std::string>{call->prefixes.begin(), call->prefixes.end()} ==
+        latest) {
+      break;
+    }
+  }
+  EXPECT_TRUE(lab.awaitRouteAbsent(kLatestPrefix, kSnapshot));
+
+  lab.setFibServiceWriteHealthy(/*isHealthy=*/true);
+  const auto recoverDeadline = Clock::now() + kTimeout;
+  for (;;) {
+    const auto call = awaitCallBefore(lab, recoverDeadline);
+    ASSERT_TRUE(call) << "No accepted full sync";
+    ASSERT_EQ("syncFib", call->method);
+    ASSERT_EQ(
+        latest,
+        (std::set<std::string>{call->prefixes.begin(), call->prefixes.end()}));
+    if (call->accepted) {
+      EXPECT_EQ(kFibClient, call->clientId);
+      EXPECT_EQ(
+          latest,
+          (std::set<std::string>{
+              call->acceptedPrefixes.begin(), call->acceptedPrefixes.end()}));
+      break;
+    }
+  }
+  EXPECT_TRUE(lab.awaitProgrammedRoute(kLatestPrefix, {kPeer}, kSnapshot));
+  EXPECT_TRUE(
+      lab.awaitProgrammedRoute(kControlPrefix, {kControlPeer}, kSnapshot));
+  EXPECT_TRUE(lab.awaitRouteAbsent(kOldPrefix, kSnapshot));
+
+  lab.advertisePrefix(kControlPeer, kMarker);
+  const auto live = lab.awaitFibServiceCall(kTimeout);
+  ASSERT_TRUE(live);
+  EXPECT_EQ("addUnicastRoutes", live->method);
+  EXPECT_TRUE(live->accepted);
+  EXPECT_EQ((std::vector<std::string>{kMarker}), live->prefixes);
+  EXPECT_TRUE(lab.awaitProgrammedRoute(kMarker, {kControlPeer}, kSnapshot));
 }
 
 } // namespace
