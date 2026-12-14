@@ -45,6 +45,7 @@ class OpenrE2eLab::Impl final {
   void addPeer(const std::string& name);
   void start();
   void stop();
+  uint16_t controlPort() const;
   void advertisePrefix(
       const std::string& node, const std::string& cidr, PrefixOptions options);
   void withdrawPrefix(

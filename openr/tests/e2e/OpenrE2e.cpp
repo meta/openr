@@ -64,6 +64,17 @@ OpenrE2eLab::Impl::requireStarted() const {
   }
 }
 
+uint16_t
+OpenrE2eLab::Impl::controlPort() const {
+  requireStarted();
+  return graph_->controlPort();
+}
+
+uint16_t
+OpenrE2eLab::controlPort() const {
+  return impl_->controlPort();
+}
+
 void
 OpenrE2eLab::Impl::reconnectControlClient() {
   controlClient_.reset();
