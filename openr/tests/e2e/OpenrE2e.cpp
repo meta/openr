@@ -250,6 +250,28 @@ OpenrE2eLab::pauseFibProcessingForTest(std::chrono::milliseconds timeout) {
 }
 
 void
+OpenrE2eLab::Impl::setPeerSparkRestart(
+    const std::string& name, bool restarting) {
+  requireStarted();
+  auto& router = *peer(name).synthetic;
+  if (restarting) {
+    router.beginGracefulRestart();
+  } else {
+    router.resumeSpark();
+  }
+}
+
+void
+OpenrE2eLab::beginPeerGracefulRestart(const std::string& name) {
+  impl_->setPeerSparkRestart(name, /*restarting=*/true);
+}
+
+void
+OpenrE2eLab::resumePeerSpark(const std::string& name) {
+  impl_->setPeerSparkRestart(name, /*restarting=*/false);
+}
+
+void
 OpenrE2eLab::Impl::advertiseLocalPrefix(const std::string& cidr) {
   requireStarted();
   const std::vector<thrift::PrefixEntry> entries{

@@ -49,6 +49,13 @@ class OpenrE2eLab final {
   void setLinkUp(const std::string& peer, bool isUp);
   void setLinkState(const std::string& link, bool isUp);
   void setPeerState(const std::string& node, bool isUp);
+  void beginPeerGracefulRestart(const std::string& peer);
+  void resumePeerSpark(const std::string& peer);
+  // An empty state expects the neighbor to be absent.
+  bool awaitNeighborState(
+      const std::string& peer,
+      const std::string& state,
+      std::chrono::milliseconds timeout);
   void setPartition(const std::vector<std::string>& links, bool isPartitioned);
   void restartFibService();
   void setFibServiceAvailable(bool isAvailable);

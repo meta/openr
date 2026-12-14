@@ -48,6 +48,10 @@ class SyntheticPeer final {
   void start();
   void stopSpark();
   void stop();
+  // Flag the next Hello as restarting, then pause only Spark transmission.
+  void beginGracefulRestart();
+  // Resume Spark as a new sender incarnation on the same link.
+  void resumeSpark();
   void setOperational(bool operational);
   void advertisePrefix(const std::string& cidr);
   void withdrawPrefix(const std::string& cidr);

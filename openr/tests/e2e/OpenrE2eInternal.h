@@ -65,8 +65,12 @@ class OpenrE2eLab::Impl final {
   void setLinkMetric(const std::string& peer, std::int32_t metric);
   void clearLinkMetric(const std::string& peer);
   void mutateTopology(TopologyMutation change);
-  bool awaitAdjacency(
-      const std::string& peer, bool isUp, std::chrono::milliseconds timeout);
+  void setPeerSparkRestart(const std::string& name, bool restarting);
+  bool awaitNeighborState(
+      const std::string& peer,
+      std::optional<std::string_view> state,
+      bool isPresent,
+      std::chrono::milliseconds timeout);
   bool awaitPeerPrefix(
       const std::string& peer,
       const std::string& cidr,

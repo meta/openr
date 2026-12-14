@@ -7,10 +7,12 @@
 
 #include <openr/tests/e2e/SyntheticPeer.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -67,8 +69,91 @@ class E2eSparkIo final : public MockSparkIo {
     MockSparkIo::addInterface(transportIfName_, ifIndex);
   }
 
+  void
+  beginGracefulRestart() {
+    auto expected = Transmission::RUNNING;
+    if (!transmission_.compare_exchange_strong(expected, Transmission::ARMED)) {
+      throw std::logic_error("Synthetic peer is already restarting");
+    }
+  }
+
+  bool
+  isPausedForRestart() const {
+    return transmission_.load() == Transmission::PAUSED;
+  }
+
+  void
+  resumeSpark() {
+    transmission_.store(Transmission::RESUMING);
+  }
+
+  void
+  sendPacket(
+      int dstIfIndex,
+      const folly::IPAddress& srcAddr,
+      const std::string& packet,
+      std::chrono::milliseconds latency) override {
+    const auto state = transmission_.load();
+    if (state == Transmission::PAUSED) {
+      return;
+    }
+    if (state == Transmission::RUNNING && !sequenceBase_) {
+      MockSparkIo::sendPacket(dstIfIndex, srcAddr, packet, latency);
+      return;
+    }
+
+    apache::thrift::CompactSerializer serializer;
+    if (state == Transmission::RESUMING && resumeHello_) {
+      /* Send the restart-completion Hello before any new handshake. */
+      MockSparkIo::sendPacket(
+          dstIfIndex,
+          srcAddr,
+          writeThriftObjStr(*resumeHello_, serializer),
+          latency);
+      resumeHello_.reset();
+    }
+    auto message =
+        readThriftObjStr<thrift::SparkHelloPacket>(packet, serializer);
+    if (auto hello = message.helloMsg()) {
+      auto& payload = hello.value();
+      payload.seqNum() = senderSequence(*payload.seqNum(), state);
+      if (state == Transmission::ARMED) {
+        /* Keep the valid neighbor reflection for the first resumed Hello. */
+        resumeHello_ = message;
+        resumeHello_->helloMsg()->seqNum() = 1;
+        resumeHello_->helloMsg()->restarting() = false;
+        payload.restarting() = true;
+        transmission_.store(Transmission::PAUSED);
+      }
+    } else if (auto heartbeat = message.heartbeatMsg()) {
+      auto& payload = heartbeat.value();
+      payload.seqNum() = senderSequence(*payload.seqNum(), state);
+    } else {
+      MockSparkIo::sendPacket(dstIfIndex, srcAddr, packet, latency);
+      return;
+    }
+    MockSparkIo::sendPacket(
+        dstIfIndex, srcAddr, writeThriftObjStr(message, serializer), latency);
+  }
+
  private:
+  enum class Transmission { RUNNING, ARMED, PAUSED, RESUMING };
+
+  int64_t
+  senderSequence(int64_t sequence, Transmission state) {
+    if (state == Transmission::RESUMING) {
+      sequenceBase_ = sequence - 1;
+      transmission_.store(Transmission::RUNNING);
+    }
+    /* Model the sequence reset of a new Spark sender incarnation. */
+    return sequenceBase_ ? sequence - *sequenceBase_ + 1 : sequence;
+  }
+
   std::string transportIfName_;
+  std::atomic<Transmission> transmission_{Transmission::RUNNING};
+  // SparkFaker serializes the sends under its neighbor lock.
+  std::optional<int64_t> sequenceBase_;
+  std::optional<thrift::SparkHelloPacket> resumeHello_;
 };
 
 SyntheticPeerConfig
@@ -127,10 +212,11 @@ class SyntheticPeer::Impl final {
             config_.initialKeyVals ? std::move(*config_.initialKeyVals)
                                    : makeInitialKeys(config_),
             config_.area)},
-        sparkFaker_{std::make_shared<E2eSparkIo>(
+        sparkIo_{std::make_shared<E2eSparkIo>(
             config_.ioProvider,
             config_.transportIfName.empty() ? config_.peerIfName
-                                            : config_.transportIfName)} {
+                                            : config_.transportIfName)},
+        sparkFaker_{sparkIo_} {
     kvStoreSocket_ =
         folly::AsyncServerSocket::UniquePtr{new folly::AsyncServerSocket()};
     kvStoreSocket_->setEnableReuseAddr(false);
@@ -181,6 +267,25 @@ class SyntheticPeer::Impl final {
   void
   stopSpark() {
     sparkFaker_.stop();
+  }
+
+  void
+  beginGracefulRestart() {
+    if (!started_ || stopped_) {
+      throw std::logic_error("Synthetic peer is not running");
+    }
+    sparkIo_->beginGracefulRestart();
+  }
+
+  void
+  resumeSpark() {
+    if (!started_ || stopped_ || !sparkIo_->isPausedForRestart()) {
+      throw std::logic_error("Synthetic peer has not announced its restart");
+    }
+    if (!sparkFaker_.recoverNeighbor(config_.peerName)) {
+      throw std::logic_error("Synthetic Spark neighbor was not registered");
+    }
+    sparkIo_->resumeSpark();
   }
 
   void
@@ -279,6 +384,7 @@ class SyntheticPeer::Impl final {
 
   SyntheticPeerConfig config_;
   const std::shared_ptr<FakeKvStoreHandler> handler_;
+  const std::shared_ptr<E2eSparkIo> sparkIo_;
   SparkFaker sparkFaker_;
   folly::AsyncServerSocket::UniquePtr kvStoreSocket_;
   uint16_t kvStorePort_{0};
@@ -307,6 +413,16 @@ SyntheticPeer::stopSpark() {
 void
 SyntheticPeer::stop() {
   impl_->stop();
+}
+
+void
+SyntheticPeer::beginGracefulRestart() {
+  impl_->beginGracefulRestart();
+}
+
+void
+SyntheticPeer::resumeSpark() {
+  impl_->resumeSpark();
 }
 
 void

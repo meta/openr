@@ -65,8 +65,11 @@ OpenrE2eLab::Impl::hasProgrammedPrefix(const folly::CIDRNetwork& prefix) const {
 }
 
 bool
-OpenrE2eLab::Impl::awaitAdjacency(
-    const std::string& name, bool isUp, std::chrono::milliseconds timeout) {
+OpenrE2eLab::Impl::awaitNeighborState(
+    const std::string& name,
+    std::optional<std::string_view> state,
+    bool isPresent,
+    std::chrono::milliseconds timeout) {
   requireStarted();
   const auto& p = peer(name);
   return awaitUntil(timeout, [&](Clock::time_point deadline) {
@@ -93,13 +96,13 @@ OpenrE2eLab::Impl::awaitAdjacency(
       reconnectControlClient();
       return false;
     }
-    const bool established = std::any_of(
+    const bool found = std::any_of(
         neighbors.begin(), neighbors.end(), [&](const auto& neighbor) {
           return *neighbor.nodeName() == p.name &&
               *neighbor.localIfName() == p.dutIfName &&
-              *neighbor.state() == "ESTABLISHED";
+              (!state || *neighbor.state() == *state);
         });
-    return established == isUp;
+    return found == isPresent;
   });
 }
 
@@ -241,7 +244,20 @@ OpenrE2eLab::awaitFibServiceCall(std::chrono::milliseconds timeout) {
 bool
 OpenrE2eLab::awaitAdjacency(
     const std::string& peer, bool isUp, std::chrono::milliseconds timeout) {
-  return impl_->awaitAdjacency(peer, isUp, timeout);
+  return impl_->awaitNeighborState(peer, "ESTABLISHED", isUp, timeout);
+}
+
+bool
+OpenrE2eLab::awaitNeighborState(
+    const std::string& peer,
+    const std::string& state,
+    std::chrono::milliseconds timeout) {
+  if (state.empty()) {
+    return impl_->awaitNeighborState(
+        peer, std::nullopt, /*isPresent=*/false, timeout);
+  }
+  return impl_->awaitNeighborState(
+      peer, std::string_view{state}, /*isPresent=*/true, timeout);
 }
 
 bool
