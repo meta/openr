@@ -264,8 +264,11 @@ OpenrModuleGraph::Impl::start() {
 
     auto controlServer = std::make_shared<apache::thrift::ThriftServer>();
     controlServer->setInterface(controlHandler_);
-    controlServer->setAddress(folly::SocketAddress("::1", 0));
+    controlServer->setAddress(
+        folly::SocketAddress(
+            "::1", *config_->getThriftServerConfig().openr_ctrl_port()));
     controlServer->setQueueTimeout(std::chrono::milliseconds::zero());
+    configureCtrlThriftServer(*config_, *controlServer);
     controlServer_ =
         std::make_unique<apache::thrift::ScopedServerInterfaceThread>(
             controlServer);

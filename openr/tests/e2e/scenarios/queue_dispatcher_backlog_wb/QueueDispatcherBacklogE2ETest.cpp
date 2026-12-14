@@ -65,7 +65,6 @@ makeTopology(std::uint16_t& port) {
   dut.areas = {kA, kB};
   dut.customizeConfig = [&port](thrift::OpenrConfig& config) {
     config.enable_openr_queue_coalescing() = true;
-    config.enable_ctrl_thrift_server_limits() = false;
     port = static_cast<std::uint16_t>(
         *config.thrift_server()->kvstore_peer_port());
   };

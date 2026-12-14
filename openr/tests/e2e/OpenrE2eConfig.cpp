@@ -32,8 +32,11 @@ makeOpenrE2eConfig(
   auto config = getBasicOpenrConfig(
       nodeName, areas, /*enableV4=*/false, /*dryrun=*/false);
   config.fib_port() = fibPort;
-  config.thrift_server()->openr_ctrl_port() = kvStorePort;
+  config.thrift_server()->openr_ctrl_port() = 0;
   config.thrift_server()->kvstore_peer_port() = kvStorePort;
+  config.enable_openr_queue_coalescing() = true;
+  config.enable_ctrl_thrift_server_limits() = true;
+  config.kvstore_config()->enable_flood_pub_pre_compression() = true;
   config.persistent_config_store_path() = persistentStorePath;
   config.enable_watchdog() = false;
   config.enable_neighbor_monitor() = false;

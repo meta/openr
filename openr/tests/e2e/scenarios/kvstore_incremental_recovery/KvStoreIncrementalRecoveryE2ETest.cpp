@@ -241,9 +241,7 @@ class KvStoreIncrementalRecoveryE2ETest : public testing::Test {
   }
 
   OpenrE2eLab lab_{kDut, [](thrift::OpenrConfig& config) {
-                     auto& kv = *config.kvstore_config();
-                     kv.enable_flood_pub_pre_compression() = false;
-                     kv.flood_rate().reset();
+                     config.kvstore_config()->flood_rate().reset();
                    }};
   std::shared_ptr<RecordingPeer> recovering_{
       std::make_shared<RecordingPeer>(kRecovering)};

@@ -22,11 +22,18 @@ TEST(OpenrE2eConfigTest, UsesExternalServicePortsAndSingleArea) {
   EXPECT_FALSE(*config.dryrun());
   EXPECT_FALSE(*config.enable_v4());
   EXPECT_EQ(42001, *config.fib_port());
+  EXPECT_EQ(0, *config.thrift_server()->openr_ctrl_port());
   EXPECT_EQ(42002, *config.thrift_server()->kvstore_peer_port());
   ASSERT_EQ(1, config.areas()->size());
   EXPECT_EQ("0", *config.areas()->at(0).area_id());
   EXPECT_FALSE(*config.enable_watchdog());
-  EXPECT_EQ(42002, Config(config).getKvStorePeerPort());
+
+  const Config effective(config);
+  EXPECT_EQ(42002, effective.getKvStorePeerPort());
+  EXPECT_TRUE(effective.isQueueCoalescingEnabled());
+  EXPECT_TRUE(effective.isCtrlThriftServerLimitsEnabled());
+  EXPECT_TRUE(
+      *effective.toThriftKvStoreConfig().enable_flood_pub_pre_compression());
 }
 
 TEST(OpenrE2eConfigTest, RejectsMissingExternalBoundary) {
