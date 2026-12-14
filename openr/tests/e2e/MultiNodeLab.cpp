@@ -37,6 +37,7 @@ namespace {
 using namespace std::chrono_literals;
 using CtrlClient = apache::thrift::Client<thrift::OpenrCtrl>;
 using Clock = std::chrono::steady_clock;
+using TransitMode = MultiNodeLab::TransitMode;
 
 struct Endpoint {
   const char* name;
@@ -53,13 +54,17 @@ struct RealNode {
   explicit RealNode(std::string nodeName) : name{std::move(nodeName)} {}
 
   void
-  start(const std::shared_ptr<MockIoProvider>& io) {
+  start(const std::shared_ptr<MockIoProvider>& io, TransitMode mode) {
     platform.startFibServiceObservation();
     platform.start();
     const auto& path = platform.persistentStorePath();
     auto settings =
         makeOpenrE2eConfig(name, platform.fibPort(), kvStore.port(), path);
     settings.enable_rib_policy() = false;
+    if (mode != TransitMode::IPV6_ONLY) {
+      settings.enable_v4() = true;
+      settings.v4_over_v6_nexthop() = mode == TransitMode::IPV4_OVER_IPV6;
+    }
     const auto config = std::make_shared<Config>(std::move(settings));
     graph = std::make_unique<OpenrModuleGraph>(
         config, queues, platform, kvStore, io, /*manageIoProvider=*/false);
@@ -94,7 +99,8 @@ struct RealNode {
 class MultiNodeLab::Impl {
  public:
   void
-  start() {
+  start(TransitMode mode) {
+    useSynthetic = mode == TransitMode::IPV6_ONLY;
     io->addIfNameIfIndex({
         {kAb.name, kAb.index},
         {kBa.name, kBa.index},
@@ -104,18 +110,25 @@ class MultiNodeLab::Impl {
     setTransitConnectivity(/*isUp=*/true);
     ioThread = std::thread([this] { io->start(); });
     io->waitUntilRunning();
-    s.start();
-    a.start(io);
-    b.start(io);
+    if (useSynthetic) {
+      s.start();
+    }
+    a.start(io, mode);
+    b.start(io, mode);
     a.linkUp(kAb);
     b.linkUp(kBa);
-    b.linkUp(kBs);
+    if (useSynthetic) {
+      b.linkUp(kBs);
+    }
   }
 
   void
   setTransitConnectivity(bool isUp) {
-    ConnectedIfPairs links{
-        {kBs.name, {{kSb.name, 0}}}, {kSb.name, {{kBs.name, 0}}}};
+    ConnectedIfPairs links;
+    if (useSynthetic) {
+      links[kBs.name].emplace_back(kSb.name, 0);
+      links[kSb.name].emplace_back(kBs.name, 0);
+    }
     if (isUp) {
       links[kAb.name].emplace_back(kBa.name, 0);
       links[kBa.name].emplace_back(kAb.name, 0);
@@ -141,6 +154,14 @@ class MultiNodeLab::Impl {
     return node == Node::A ? a : b;
   }
 
+  SyntheticPeer&
+  syntheticPeer() {
+    if (!useSynthetic) {
+      throw std::invalid_argument("Synthetic peer is absent in this lab");
+    }
+    return s;
+  }
+
   std::shared_ptr<MockIoProvider> io{std::make_shared<MockIoProvider>()};
   RealNode a{"A"};
   RealNode b{"B"};
@@ -157,11 +178,14 @@ class MultiNodeLab::Impl {
       .ioProvider = io,
       .initialKeyVals = {},
       .transportIfName = {}}};
+  bool useSynthetic{false};
   std::thread ioThread;
 };
 
-MultiNodeLab::MultiNodeLab() : impl_{std::make_unique<Impl>()} {
-  impl_->start();
+MultiNodeLab::MultiNodeLab() : MultiNodeLab{TransitMode::IPV6_ONLY} {}
+
+MultiNodeLab::MultiNodeLab(TransitMode mode) : impl_{std::make_unique<Impl>()} {
+  impl_->start(mode);
 }
 
 MultiNodeLab::~MultiNodeLab() = default;
@@ -173,9 +197,22 @@ MultiNodeLab::setTransitLink(bool isUp) {
   impl_->b.platform.setLink(kBa.name, kBa.index, isUp);
 }
 
+void
+MultiNodeLab::setTransitAddress(
+    Node node, const std::string& cidr, bool isPresent) {
+  auto& router = impl_->realNode(node);
+  const auto& endpoint = node == Node::A ? kAb : kBa;
+  router.platform.setAddress(endpoint.name, cidr, isPresent);
+}
+
+uint16_t
+MultiNodeLab::controlPort(Node observer) const {
+  return impl_->realNode(observer).graph->controlPort();
+}
+
 uint16_t
 MultiNodeLab::kvStorePort(Node observer) const {
-  return observer == Node::S ? impl_->s.kvStorePort()
+  return observer == Node::S ? impl_->syntheticPeer().kvStorePort()
                              : impl_->realNode(observer).kvStore.port();
 }
 
@@ -183,9 +220,9 @@ void
 MultiNodeLab::setPrefix(Node origin, const std::string& cidr, bool advertised) {
   if (origin == Node::S) {
     if (advertised) {
-      impl_->s.advertisePrefix(cidr);
+      impl_->syntheticPeer().advertisePrefix(cidr);
     } else {
-      impl_->s.withdrawPrefix(cidr);
+      impl_->syntheticPeer().withdrawPrefix(cidr);
     }
     return;
   }
@@ -207,7 +244,8 @@ MultiNodeLab::awaitAPrefixAtS(
   folly::EventBase eventBase;
   auto timer = folly::AsyncTimeout::make(
       eventBase, [&eventBase]() noexcept { eventBase.terminateLoopSoon(); });
-  while (!impl_->s.receivedPrefix(impl_->a.name, prefix, advertised)) {
+  while (!impl_->syntheticPeer().receivedPrefix(
+      impl_->a.name, prefix, advertised)) {
     const auto remaining =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
     if (remaining <= 0ms) {

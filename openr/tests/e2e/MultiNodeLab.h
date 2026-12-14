@@ -21,12 +21,17 @@ namespace openr::e2e {
 class MultiNodeLab final {
  public:
   enum class Node { A, B, S };
+  // Only the default IPv6 fixture attaches S to B.
+  enum class TransitMode { IPV6_ONLY, NATIVE_IPV4, IPV4_OVER_IPV6 };
 
   MultiNodeLab();
+  explicit MultiNodeLab(TransitMode mode);
   ~MultiNodeLab();
 
   void setPrefix(Node origin, const std::string& cidr, bool advertised);
   void setTransitLink(bool isUp);
+  void setTransitAddress(Node node, const std::string& cidr, bool isPresent);
+  uint16_t controlPort(Node observer) const;
   uint16_t kvStorePort(Node observer) const;
 
   using Timeout = std::chrono::milliseconds;
