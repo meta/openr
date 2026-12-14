@@ -58,6 +58,7 @@ class OpenrModuleGraph::Impl {
   std::vector<std::unique_ptr<OpenrEventBase>> orderedModules_;
   std::unique_ptr<std::thread> ioThread_;
   std::shared_ptr<OpenrCtrlHandler> controlHandler_;
+  OpenrEventBase* controlEventBase_{nullptr};
   std::unique_ptr<apache::thrift::ScopedServerInterfaceThread> controlServer_;
 
   PersistentStore* persistentStore_{nullptr};

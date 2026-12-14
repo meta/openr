@@ -104,6 +104,8 @@ class OpenrE2eLab::Impl final {
       std::chrono::milliseconds timeout);
   std::shared_ptr<FibProcessingPause> pauseFibProcessingForTest(
       std::chrono::milliseconds timeout);
+  std::shared_ptr<EventBaseProcessingPause> holdControlPublicationReaderForTest(
+      std::chrono::milliseconds timeout);
 
  private:
   struct Peer {

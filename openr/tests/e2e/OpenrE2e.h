@@ -31,7 +31,8 @@ class SparkHelloPacket;
 
 namespace openr::e2e {
 
-class FibProcessingPause;
+class EventBaseProcessingPause;
+using FibProcessingPause = EventBaseProcessingPause;
 class Topology;
 
 class OpenrE2eLab final {
@@ -158,6 +159,9 @@ class OpenrE2eLab final {
   // Destroy the token before tearing down the lab. The pause is deadline-bound.
   [[nodiscard]] std::shared_ptr<FibProcessingPause> pauseFibProcessingForTest(
       std::chrono::milliseconds timeout);
+  // Software only. Release this hold before stopping the graph.
+  [[nodiscard]] std::shared_ptr<EventBaseProcessingPause>
+  holdControlPublicationReaderForTest(std::chrono::milliseconds timeout);
 
  private:
   class Impl;

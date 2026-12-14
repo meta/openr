@@ -16,6 +16,7 @@
 #include <folly/IPAddress.h>
 
 #include <openr/tests/e2e/DirectMutationPlanner.h>
+#include <openr/tests/e2e/OpenrModuleGraph.h>
 #include <openr/tests/e2e/TopologyMaterializer.h>
 #include <openr/tests/e2e/TopologyMutator.h>
 #include <openr/tests/mocks/MockIoProvider.h>
@@ -258,6 +259,19 @@ OpenrE2eLab::withdrawPrefix(
     const std::string& cidr,
     const PrefixOptions& options) {
   impl_->withdrawPrefix(node, cidr, options);
+}
+
+std::shared_ptr<EventBaseProcessingPause>
+OpenrE2eLab::Impl::holdControlPublicationReaderForTest(
+    std::chrono::milliseconds timeout) {
+  requireStarted();
+  return graph_->holdControlPublicationReaderForTest(timeout);
+}
+
+std::shared_ptr<EventBaseProcessingPause>
+OpenrE2eLab::holdControlPublicationReaderForTest(
+    std::chrono::milliseconds timeout) {
+  return impl_->holdControlPublicationReaderForTest(timeout);
 }
 
 } // namespace openr::e2e

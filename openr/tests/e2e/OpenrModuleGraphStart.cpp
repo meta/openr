@@ -37,7 +37,7 @@
 namespace openr::e2e {
 namespace {
 
-struct FibPauseGate {
+struct EventBasePauseGate {
   using Clock = std::chrono::steady_clock;
 
   void
@@ -70,18 +70,37 @@ struct FibPauseGate {
 
 } // namespace
 
-class FibProcessingPause final {
+class EventBaseProcessingPause final {
  public:
-  explicit FibProcessingPause(std::shared_ptr<FibPauseGate> gate)
+  explicit EventBaseProcessingPause(std::shared_ptr<EventBasePauseGate> gate)
       : gate_(std::move(gate)) {}
 
-  ~FibProcessingPause() {
+  ~EventBaseProcessingPause() {
     gate_->release();
   }
 
  private:
-  std::shared_ptr<FibPauseGate> gate_;
+  std::shared_ptr<EventBasePauseGate> gate_;
 };
+
+namespace {
+std::shared_ptr<EventBaseProcessingPause>
+holdEventBase(OpenrEventBase* eventBase, std::chrono::milliseconds timeout) {
+  if (timeout <= std::chrono::milliseconds::zero()) {
+    throw std::invalid_argument("EventBase pause requires a positive timeout");
+  }
+  const auto deadline = EventBasePauseGate::Clock::now() + timeout;
+  auto gate = std::make_shared<EventBasePauseGate>();
+  auto pause = std::make_shared<EventBaseProcessingPause>(gate);
+  eventBase->runInEventBaseThread(
+      [gate, deadline] { gate->blockUntil(deadline); });
+  if (!gate->waitUntilEntered(deadline)) {
+    throw std::runtime_error(
+        "Timed out entering the EventBase processing pause");
+  }
+  return pause;
+}
+} // namespace
 
 std::shared_ptr<FibProcessingPause>
 OpenrModuleGraph::pauseFibProcessingForTest(std::chrono::milliseconds timeout) {
@@ -89,18 +108,17 @@ OpenrModuleGraph::pauseFibProcessingForTest(std::chrono::milliseconds timeout) {
     throw std::logic_error(
         "Open/R Fib must be running before requesting a pause");
   }
-  if (timeout <= std::chrono::milliseconds::zero()) {
-    throw std::invalid_argument("Fib pause requires a positive timeout");
+  return holdEventBase(impl_->fib_, timeout);
+}
+
+std::shared_ptr<EventBaseProcessingPause>
+OpenrModuleGraph::holdControlPublicationReaderForTest(
+    std::chrono::milliseconds timeout) {
+  if (!impl_->controlEventBase_ || impl_->stopped_) {
+    throw std::logic_error(
+        "Open/R control must be running before a reader hold");
   }
-  const auto deadline = FibPauseGate::Clock::now() + timeout;
-  auto gate = std::make_shared<FibPauseGate>();
-  auto pause = std::make_shared<FibProcessingPause>(gate);
-  impl_->fib_->runInEventBaseThread(
-      [gate, deadline] { gate->blockUntil(deadline); });
-  if (!gate->waitUntilEntered(deadline)) {
-    throw std::runtime_error("Timed out entering the Fib processing pause");
-  }
-  return pause;
+  return holdEventBase(impl_->controlEventBase_, timeout);
 }
 
 void
@@ -237,7 +255,7 @@ OpenrModuleGraph::Impl::start() {
         spark_,
         config_,
         dispatcher_);
-    startEventBase(
+    controlEventBase_ = startEventBase(
         threads_,
         orderedModules_,
         nullptr,
