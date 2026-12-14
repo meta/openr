@@ -652,6 +652,21 @@ TEST_F(ScaleTestServerHandlerTest, StopStreamClientsEndsClients) {
   EXPECT_THROW(client_->sync_stopStreamClients(), thrift::StreamClientError);
 }
 
+TEST_F(ScaleTestServerHandlerTest, OverflowRecoveryRequiresEnabledSubscriber) {
+  thrift::StreamOverflowRecovery recovery;
+  EXPECT_THROW(
+      client_->sync_getStreamOverflowRecovery(recovery, 0),
+      thrift::StreamClientError);
+  auto config = makeRefusedStreamClientsConfig();
+  config.subscribers()->at(0).retainConnectionOnOverflow() = true;
+  client_->sync_startStreamClients(config);
+  client_->sync_getStreamOverflowRecovery(recovery, 0);
+  EXPECT_FALSE(recovery.status().has_value());
+  EXPECT_THROW(
+      client_->sync_getStreamOverflowRecovery(recovery, 1),
+      thrift::StreamClientError);
+}
+
 /*
  * Without a session, getDutCounters reads the DUT of the stream clients. A
  * DUT that refuses connections gives an empty map.

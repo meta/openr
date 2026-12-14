@@ -152,8 +152,8 @@ struct TestStatus {
 }
 
 /*
- * KvStore stream test clients. Each subscriber and each poller opens its own
- * connection to the DUT control port (DutConnection, default 2018).
+ * KvStore stream test clients on the DUT control port. Pollers and subscribers
+ * without a connectionGroup each open a separate connection.
  */
 
 // Identical subscribers on subscribeAndGetAreaKvStores.
@@ -187,6 +187,10 @@ struct StreamSubscriberGroup {
   // Up to 16 subscribers can capture. Each can retain up to 64 publications,
   // 1024 keys (including expired keys), and 1 MiB in Compact serialized size.
   13: bool captureInitialSnapshot = false;
+  // Share one connection among subscribers with the same nonempty name.
+  14: optional string connectionGroup;
+  // Wait for explicit recovery on the retained channel after overflow.
+  15: bool retainConnectionOnOverflow = false;
 }
 
 // Identical pollers on getKvStoreKeyValsFilteredArea.
@@ -228,6 +232,9 @@ struct StreamSubscriberChange {
   // Cancel the current stream and subscribe again without the reconnect
   // delay.
   5: bool reconnect = false;
+  // Both operations require one explicit subscriber id.
+  6: bool cancel = false;
+  7: bool recoverOnSameConnection = false;
 }
 
 enum StreamEndReason {
@@ -258,6 +265,7 @@ enum StreamSubscriberState {
   // Waiting for the reconnect delay.
   WAITING = 3,
   STOPPED = 4,
+  AWAITING_RECOVERY = 5,
 }
 
 // Byte counts are the Thrift Compact size estimates (serializedSizeZC) that
@@ -315,6 +323,23 @@ struct StreamInitialSnapshot {
   1: StreamInitialSnapshotStatus status = StreamInitialSnapshotStatus.PENDING;
   // Set only on success. Contains all areas and entries returned by the DUT.
   2: list<KvStore.Publication> publications;
+}
+
+enum StreamOverflowRecoveryStatus {
+  READY = 1,
+  PENDING = 2,
+  SUCCEEDED = 3,
+  FAILED = 4,
+}
+
+struct StreamOverflowRecovery {
+  // Unset before the first overflow.
+  1: optional StreamOverflowRecoveryStatus status;
+  2: optional string nodeName;
+  3: optional string error;
+  // Available when captureInitialSnapshot is enabled. This is the replacement
+  // subscription's snapshot, with the same limits as the first snapshot.
+  4: optional StreamInitialSnapshot snapshot;
 }
 
 // An exact, future publication on one live KvStore subscription.
@@ -673,6 +698,9 @@ service ScaleTestServer {
   StreamClientsStats getStreamClientsStats();
   // Read the saved snapshot for a subscriber with captureInitialSnapshot.
   StreamInitialSnapshot getInitialStreamSnapshot(1: i32 subscriberId) throws (
+    1: StreamClientError invalid,
+  );
+  StreamOverflowRecovery getStreamOverflowRecovery(1: i32 subscriberId) throws (
     1: StreamClientError invalid,
   );
 

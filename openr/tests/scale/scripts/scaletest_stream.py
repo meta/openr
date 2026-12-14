@@ -16,6 +16,7 @@ counts as a CONNECTION end, and the client retries.
 Subcommands:
   stream-start --config <yaml>  Start stream subscribers and pollers.
   stream-snapshot --subscriber  Print a saved initial KvStore snapshot.
+  stream-recovery --subscriber  Print a same-connection recovery result.
   stream-arm-expect --config    Arm a publication or ordered sequence from YAML.
   stream-expect                 Report the verdict for an armed expectation.
   stream-change [options]       Change the read delay, stall, buffer size, or
@@ -45,6 +46,7 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamExpectation,
     StreamExpectationStatus,
     StreamInitialSnapshotStatus,
+    StreamOverflowRecoveryStatus,
     StreamPollerGroup,
     StreamPublicationExpectation,
     StreamSequenceExpectation,
@@ -93,6 +95,8 @@ _SUBSCRIBER_FIELDS: dict[str, Callable[[Any], Any]] = {
     "filterOperator": _filter_operator,
     "doNotPublishValue": bool,
     "captureInitialSnapshot": bool,
+    "connectionGroup": str,
+    "retainConnectionOnOverflow": bool,
 }
 
 _POLLER_FIELDS: dict[str, Callable[[Any], Any]] = {
@@ -163,6 +167,8 @@ def build_change(
     stalled: bool | None = None,
     buffer_size: int | None = None,
     reconnect: bool = False,
+    cancel: bool = False,
+    recover_on_same_connection: bool = False,
 ) -> StreamSubscriberChange:
     return StreamSubscriberChange(
         ids=list(ids),
@@ -170,6 +176,8 @@ def build_change(
         stalled=stalled,
         bufferSize=buffer_size,
         reconnect=reconnect,
+        cancel=cancel,
+        recoverOnSameConnection=recover_on_same_connection,
     )
 
 
@@ -248,6 +256,12 @@ async def cmd_stream_snapshot(client: Any, args: argparse.Namespace) -> int:
     snapshot = await client.getInitialStreamSnapshot(args.subscriber)
     print(serialize(snapshot, Protocol.JSON).decode())
     return 0 if snapshot.status == StreamInitialSnapshotStatus.CAPTURED else 1
+
+
+async def cmd_stream_recovery(client: Any, args: argparse.Namespace) -> int:
+    recovery = await client.getStreamOverflowRecovery(args.subscriber)
+    print(serialize(recovery, Protocol.JSON).decode())
+    return 0 if recovery.status == StreamOverflowRecoveryStatus.SUCCEEDED else 1
 
 
 _VALUE_MATCH_FIELDS = {
@@ -415,6 +429,8 @@ async def cmd_stream_change(client: Any, args: argparse.Namespace) -> int:
         stalled=args.stalled,
         buffer_size=args.buffer,
         reconnect=args.reconnect,
+        cancel=args.cancel,
+        recover_on_same_connection=args.recover_on_same_connection,
     )
     await client.changeStreamSubscribers(change)
     print(f"changed subscribers: {', '.join(map(str, args.ids)) or 'all'}")
@@ -610,6 +626,7 @@ def stream_handlers() -> dict[str, Handler]:
     return {
         "stream-start": cmd_stream_start,
         "stream-snapshot": cmd_stream_snapshot,
+        "stream-recovery": cmd_stream_recovery,
         "stream-arm-expect": cmd_stream_arm_expect,
         "stream-expect": cmd_stream_expect,
         "stream-change": cmd_stream_change,
@@ -629,6 +646,10 @@ def add_stream_parsers(sub: Any) -> None:
         "stream-snapshot", help="Print an initial KvStore snapshot as JSON"
     )
     p_snapshot.add_argument("--subscriber", type=int, required=True)
+    p_recovery = sub.add_parser(
+        "stream-recovery", help="Print the subscriber's overflow recovery result"
+    )
+    p_recovery.add_argument("--subscriber", type=int, required=True)
 
     p_arm = sub.add_parser("stream-arm-expect", help="Arm a live KvStore expectation")
     p_arm.add_argument("--config", required=True, help="Path to expectation YAML")
@@ -659,8 +680,17 @@ def add_stream_parsers(sub: Any) -> None:
         const=False,
         help="Read again",
     )
-    p_change.add_argument(
+    lifecycle = p_change.add_mutually_exclusive_group()
+    lifecycle.add_argument(
         "--reconnect", action="store_true", help="Cancel the stream, subscribe again"
+    )
+    lifecycle.add_argument(
+        "--cancel", action="store_true", help="Cancel one subscriber without retry"
+    )
+    lifecycle.add_argument(
+        "--recover-on-same-connection",
+        action="store_true",
+        help="Probe and resubscribe one subscriber on its retained channel",
     )
 
     sub.add_parser("stream-stop", help="Stop the stream clients")

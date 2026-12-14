@@ -539,6 +539,20 @@ ScaleTestServerHandler::sync_getInitialStreamSnapshot(
   }
 }
 
+void
+ScaleTestServerHandler::sync_getStreamOverflowRecovery(
+    thrift::StreamOverflowRecovery& out, int32_t subscriberId) {
+  auto clients = streamClients_.rlock();
+  if (!*clients) {
+    throw makeStreamClientError("Stream clients are not running");
+  }
+  try {
+    out = (*clients)->getOverflowRecovery(subscriberId);
+  } catch (const std::invalid_argument& ex) {
+    throw makeStreamClientError(ex.what());
+  }
+}
+
 int64_t
 ScaleTestServerHandler::sync_armStreamExpectation(
     std::unique_ptr<thrift::StreamExpectation> spec) {

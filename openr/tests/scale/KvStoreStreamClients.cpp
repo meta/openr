@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -43,6 +44,14 @@ namespace openr {
 
 namespace detail {
 
+using OpenrCtrlCppClient = apache::thrift::Client<thrift::OpenrCtrlCpp>;
+
+// Subscribers share a client only on this connection's event base.
+struct StreamConnection {
+  folly::EventBase* evb{nullptr};
+  std::weak_ptr<OpenrCtrlCppClient> client;
+};
+
 struct StreamSubscriber {
   struct Observation {
     using Spec = std::
@@ -67,7 +76,9 @@ struct StreamSubscriber {
     bool stalled{false};
     folly::CancellationSource wake;
     folly::CancellationSource reconnect;
+    bool suspended{false};
     bool live{false};
+    thrift::StreamOverflowRecovery overflowRecovery;
     std::set<std::string> snapshotAreas;
     std::optional<thrift::StreamInitialSnapshot> initialSnapshot;
     std::optional<Observation> observation;
@@ -77,7 +88,8 @@ struct StreamSubscriber {
   thrift::KeyDumpParams filter;
   std::set<std::string> areas;
   int32_t reconnectDelayMs{0};
-  folly::EventBase* evb{nullptr};
+  bool retainConnectionOnOverflow{false};
+  std::shared_ptr<StreamConnection> connection;
   folly::Synchronized<Control> control;
   std::atomic<int64_t> observing{0};
   folly::Synchronized<thrift::StreamSubscriberStats> stats;
@@ -96,16 +108,17 @@ struct StreamPoller {
 
 namespace {
 
+using detail::OpenrCtrlCppClient;
 using detail::StreamPoller;
 using detail::StreamSubscriber;
 using thrift::StreamEndReason;
 using thrift::StreamEventKind;
 using thrift::StreamExpectationStatus;
 using thrift::StreamInitialSnapshotStatus;
+using thrift::StreamOverflowRecoveryStatus;
 using thrift::StreamSubscriberState;
 using Clock = std::chrono::steady_clock;
 using Notify = std::function<void()>;
-using OpenrCtrlCppClient = apache::thrift::Client<thrift::OpenrCtrlCpp>;
 
 constexpr std::chrono::milliseconds kConnectTimeout{5000};
 constexpr std::chrono::milliseconds kRpcTimeout{60000};
@@ -190,6 +203,10 @@ validateConfig(const thrift::StreamClientsConfig& config) {
         *group.filterOperator() != thrift::FilterOperator::OR) {
       throw std::invalid_argument(
           "subscribers.filterOperator must be AND or OR");
+    }
+    if (group.connectionGroup() && group.connectionGroup()->empty()) {
+      throw std::invalid_argument(
+          "subscribers.connectionGroup must be nonempty");
     }
     if (*group.captureInitialSnapshot()) {
       initialSnapshotSubscribers += *group.count();
@@ -440,7 +457,7 @@ invalidateStream(StreamSubscriber& sub, StreamSubscriber::Control& control) {
   finishObservation(sub, control, StreamExpectationStatus::INTERRUPTED);
 }
 
-void
+StreamEndReason
 recordEnd(
     StreamSubscriber& sub,
     StreamEndReason reason,
@@ -459,14 +476,15 @@ recordEnd(
     auto& endReasons = stats.endReasons().value();
     endReasons[reason] += 1;
   });
+  return reason;
 }
 
-void
+StreamEndReason
 recordEnd(
     StreamSubscriber& sub,
     const folly::exception_wrapper& ew,
     const Notify& notify) {
-  recordEnd(
+  return recordEnd(
       sub,
       KvStoreStreamClients::classifyEnd(ew),
       ew.what().toStdString(),
@@ -480,6 +498,7 @@ recordSnapshot(
     int64_t latencyMs,
     const folly::CancellationToken& cancel,
     const folly::CancellationToken& reconnect,
+    const std::optional<std::string>& recoveryNode,
     const Notify& notify) {
   int64_t bytes{0};
   int64_t keys{0};
@@ -497,7 +516,16 @@ recordSnapshot(
       control.snapshotAreas.insert(*pub.area());
     }
     control.live = true;
-    auto& captured = control.initialSnapshot;
+    auto* captured =
+        control.initialSnapshot ? &*control.initialSnapshot : nullptr;
+    if (recoveryNode) {
+      control.overflowRecovery.status() =
+          StreamOverflowRecoveryStatus::SUCCEEDED;
+      control.overflowRecovery.nodeName() = *recoveryNode;
+      if (captured) {
+        captured = &control.overflowRecovery.snapshot().emplace();
+      }
+    }
     if (!captured ||
         *captured->status() != StreamInitialSnapshotStatus::PENDING) {
       return;
@@ -575,29 +603,20 @@ waitReadDelay(StreamSubscriber& sub, folly::CancellationToken cancel) {
  * One subscription: subscribe RPC, then stream reads until the stream ends,
  * the subscriber is stopped or a reconnect is requested.
  */
-folly::coro::Task<void>
+folly::coro::Task<StreamEndReason>
 subscribeOnce(
     StreamSubscriber& sub,
-    const thrift::DutConnection& dut,
+    OpenrCtrlCppClient& client,
     const Notify& notify,
-    folly::CancellationToken reconnect) {
+    folly::CancellationToken reconnect,
+    const std::optional<std::string>& recoveryNode) {
   const auto cancel = folly::cancellation_token_merge(
       co_await folly::coro::co_current_cancellation_token, reconnect);
-  const auto bufferSize = sub.control.rlock()->bufferSize;
-  updateStats(sub.stats, notify, [](auto& stats) {
-    stats.state() = StreamSubscriberState::CONNECTING;
-    stats.subscribeAttempts() = stats.subscribeAttempts().value() + 1;
-    if (*stats.subscribeAttempts() > 1) {
-      stats.reconnects() = stats.reconnects().value() + 1;
-    }
-  });
-
-  // Declared before the stream: the stream needs the channel.
-  auto client = folly::makeTryWith([&] { return makeClient(sub.evb, dut); });
-  if (client.hasException()) {
-    recordEnd(sub, client.exception(), notify);
-    co_return;
+  if (cancel.isCancellationRequested()) {
+    co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
   }
+  const auto bufferSize = sub.control.rlock()->bufferSize;
+
   apache::thrift::RpcOptions options;
   options.setTimeout(kRpcTimeout);
   options.setChunkBufferSize(bufferSize);
@@ -605,32 +624,174 @@ subscribeOnce(
   auto response = co_await folly::coro::co_awaitTry(
       folly::coro::co_withCancellation(
           cancel,
-          (*client)->co_subscribeAndGetAreaKvStores(
+          client.co_subscribeAndGetAreaKvStores(
               options, sub.filter, sub.areas)));
   if (response.hasException()) {
-    recordEnd(sub, response.exception(), notify);
-    co_return;
+    co_return recordEnd(sub, response.exception(), notify);
+  }
+  if (cancel.isCancellationRequested()) {
+    co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
   }
   auto stream = std::move(response->stream).toAsyncGenerator();
   recordSnapshot(
-      sub, response->response, elapsedMs(start), cancel, reconnect, notify);
+      sub,
+      response->response,
+      elapsedMs(start),
+      cancel,
+      reconnect,
+      recoveryNode,
+      notify);
   while (co_await waitWhileStalled(sub, cancel, notify)) {
     auto message = co_await folly::coro::co_awaitTry(
         folly::coro::co_withCancellation(cancel, stream.next()));
     if (message.hasException()) {
-      recordEnd(sub, message.exception(), notify);
-      co_return;
+      co_return recordEnd(sub, message.exception(), notify);
     }
     auto& next = message.value();
     if (!next.has_value()) {
-      recordEnd(sub, StreamEndReason::COMPLETED, "", notify);
-      co_return;
+      co_return recordEnd(sub, StreamEndReason::COMPLETED, "", notify);
     }
     observeMessage(sub, *next);
     recordMessage(sub, *next, notify);
     co_await waitReadDelay(sub, cancel);
   }
-  recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
+  co_return recordEnd(sub, StreamEndReason::CLIENT_CANCEL, "", notify);
+}
+
+void
+recordSubscribeAttempt(StreamSubscriber& sub, const Notify& notify) {
+  updateStats(sub.stats, notify, [](auto& stats) {
+    stats.state() = StreamSubscriberState::CONNECTING;
+    stats.subscribeAttempts() = stats.subscribeAttempts().value() + 1;
+    if (*stats.subscribeAttempts() > 1) {
+      stats.reconnects() = stats.reconnects().value() + 1;
+    }
+  });
+}
+
+folly::coro::Task<bool>
+waitForOverflowRecovery(
+    StreamSubscriber& sub,
+    folly::CancellationToken stop,
+    folly::CancellationToken reconnect,
+    const Notify& notify) {
+  {
+    auto control = sub.control.wlock();
+    if (control->suspended || reconnect != control->reconnect.getToken()) {
+      co_return false;
+    }
+    control->overflowRecovery = {};
+    control->overflowRecovery.status() = StreamOverflowRecoveryStatus::READY;
+  }
+  setState(sub, StreamSubscriberState::AWAITING_RECOVERY, notify);
+  const auto cancel = folly::cancellation_token_merge(stop, reconnect);
+  while (!cancel.isCancellationRequested()) {
+    const auto [pending, wake] = sub.control.withRLock([](const auto& control) {
+      return std::pair{
+          control.overflowRecovery.status() ==
+              StreamOverflowRecoveryStatus::PENDING,
+          control.wake.getToken()};
+    });
+    if (pending) {
+      co_return true;
+    }
+    co_await sleepFor(kIdleWait, folly::cancellation_token_merge(wake, cancel));
+  }
+  co_return false;
+}
+
+void
+failOverflowRecovery(
+    StreamSubscriber& sub,
+    const folly::CancellationToken& reconnect,
+    std::string error,
+    const Notify& notify) {
+  {
+    auto control = sub.control.wlock();
+    if (reconnect != control->reconnect.getToken() ||
+        control->overflowRecovery.status() !=
+            StreamOverflowRecoveryStatus::PENDING) {
+      return;
+    }
+    control->overflowRecovery.status() = StreamOverflowRecoveryStatus::FAILED;
+    control->overflowRecovery.error() = std::move(error);
+    control->suspended = true;
+  }
+  if (notify) {
+    notify();
+  }
+}
+
+folly::coro::Task<void>
+runSubscriptions(
+    StreamSubscriber& sub,
+    const thrift::DutConnection& dut,
+    const Notify& notify,
+    folly::CancellationToken stop,
+    folly::CancellationToken reconnect) {
+  const auto cancel = folly::cancellation_token_merge(stop, reconnect);
+  if (cancel.isCancellationRequested()) {
+    co_return;
+  }
+  recordSubscribeAttempt(sub, notify);
+  auto& connection = *sub.connection;
+  auto client = connection.client.lock();
+  if (!client) {
+    auto connected =
+        folly::makeTryWith([&] { return makeClient(connection.evb, dut); });
+    if (connected.hasException()) {
+      recordEnd(sub, connected.exception(), notify);
+      co_return;
+    }
+    client = std::move(connected.value());
+    connection.client = client;
+  }
+
+  std::optional<std::string> recoveryNode;
+  while (!cancel.isCancellationRequested()) {
+    auto result = co_await folly::coro::co_awaitTry(
+        subscribeOnce(sub, *client, notify, reconnect, recoveryNode));
+    const auto reason = result.hasException()
+        ? recordEnd(sub, result.exception(), notify)
+        : result.value();
+    if (reason == StreamEndReason::CONNECTION &&
+        connection.client.lock() == client) {
+      connection.client.reset();
+    }
+    if (recoveryNode) {
+      const auto error = sub.stats.withRLock(
+          [](const auto& stats) { return std::string(*stats.lastError()); });
+      failOverflowRecovery(
+          sub,
+          reconnect,
+          error.empty() ? "Replacement subscription ended before its snapshot"
+                        : error,
+          notify);
+    }
+    if (!sub.retainConnectionOnOverflow ||
+        reason != StreamEndReason::OVERFLOW ||
+        !(co_await waitForOverflowRecovery(sub, stop, reconnect, notify))) {
+      co_return;
+    }
+    apache::thrift::RpcOptions options;
+    options.setTimeout(kCountersTimeout);
+    auto probe = co_await folly::coro::co_awaitTry(
+        folly::coro::co_withCancellation(
+            cancel, client->co_getMyNodeName(options)));
+    if (probe.hasException()) {
+      failOverflowRecovery(
+          sub, reconnect, probe.exception().what().toStdString(), notify);
+      co_return;
+    }
+    if (probe.value().empty()) {
+      failOverflowRecovery(sub, reconnect, "DUT returned no node name", notify);
+      co_return;
+    }
+    recoveryNode = std::move(probe.value());
+    if (!cancel.isCancellationRequested()) {
+      recordSubscribeAttempt(sub, notify);
+    }
+  }
 }
 
 folly::coro::Task<void>
@@ -640,18 +801,19 @@ runSubscriber(
     const Notify& notify) {
   const auto stop = co_await folly::coro::co_current_cancellation_token;
   while (!stop.isCancellationRequested()) {
-    auto reconnect = sub.control.rlock()->reconnect.getToken();
-    auto result = co_await folly::coro::co_awaitTry(
-        subscribeOnce(sub, dut, notify, reconnect));
-    if (result.hasException()) {
-      recordEnd(sub, result.exception(), notify);
+    const auto [suspended, reconnect] =
+        sub.control.withRLock([](const auto& control) {
+          return std::pair{control.suspended, control.reconnect.getToken()};
+        });
+    if (!suspended) {
+      co_await runSubscriptions(sub, dut, notify, stop, reconnect);
     }
     /*
      * A reconnect request cancels `reconnect`: it ends the current stream
      * and then skips the wait below.
      */
     const auto resume = folly::cancellation_token_merge(stop, reconnect);
-    if (sub.reconnectDelayMs >= 0) {
+    if (sub.reconnectDelayMs >= 0 && !sub.control.rlock()->suspended) {
       setState(sub, StreamSubscriberState::WAITING, notify);
       co_await sleepFor(
           std::chrono::milliseconds(sub.reconnectDelayMs), resume);
@@ -738,6 +900,7 @@ makeSubscriber(int32_t id, const thrift::StreamSubscriberGroup& group) {
   }
   sub->areas = *group.areas();
   sub->reconnectDelayMs = *group.reconnectDelayMs();
+  sub->retainConnectionOnOverflow = *group.retainConnectionOnOverflow();
   sub->control.withWLock([&](auto& control) {
     control.readDelayMs = *group.readDelayMs();
     control.bufferSize = *group.bufferSize();
@@ -785,10 +948,23 @@ KvStoreStreamClients::KvStoreStreamClients(
     std::function<void()> onStatsChange)
     : dut_(*config.dut()), onStatsChange_(std::move(onStatsChange)) {
   validateConfig(config);
+  std::map<std::string, std::shared_ptr<detail::StreamConnection>> connections;
   for (const auto& group : *config.subscribers()) {
+    std::shared_ptr<detail::StreamConnection> connection;
+    if (group.connectionGroup()) {
+      auto& shared = connections[*group.connectionGroup()];
+      if (!shared) {
+        shared = std::make_shared<detail::StreamConnection>();
+      }
+      connection = shared;
+    }
     for (int32_t i = 0; i < *group.count(); ++i) {
-      subscribers_.push_back(
-          makeSubscriber(static_cast<int32_t>(subscribers_.size()), group));
+      auto sub =
+          makeSubscriber(static_cast<int32_t>(subscribers_.size()), group);
+      sub->connection = connection
+          ? connection
+          : std::make_shared<detail::StreamConnection>();
+      subscribers_.push_back(std::move(sub));
     }
   }
   for (const auto& group : *config.pollers()) {
@@ -802,8 +978,10 @@ KvStoreStreamClients::KvStoreStreamClients(
   ioExecutor_ = std::make_unique<folly::IOThreadPoolExecutor>(
       std::clamp<size_t>(numClients, 1, kMaxIoThreads));
   for (auto& sub : subscribers_) {
-    auto evbKeepAlive = ioExecutor_->getEventBaseKeepAlive();
-    sub->evb = evbKeepAlive.get();
+    auto& evb = sub->connection->evb;
+    auto evbKeepAlive = evb ? folly::getKeepAliveToken(evb)
+                            : ioExecutor_->getEventBaseKeepAlive();
+    evb = evbKeepAlive.get();
     scope_.add(
         folly::coro::co_withExecutor(
             std::move(evbKeepAlive),
@@ -843,6 +1021,17 @@ KvStoreStreamClients::change(const thrift::StreamSubscriberChange& change) {
   if (change.bufferSize().has_value()) {
     requireNonNegative(*change.bufferSize(), "bufferSize");
   }
+  if (*change.cancel() + *change.reconnect() +
+          *change.recoverOnSameConnection() >
+      1) {
+    throw std::invalid_argument(
+        "Choose one of cancel, reconnect, and recoverOnSameConnection");
+  }
+  if ((*change.cancel() || *change.recoverOnSameConnection()) &&
+      change.ids()->size() != 1) {
+    throw std::invalid_argument(
+        "Cancel and recovery require one explicit subscriber id");
+  }
   std::vector<StreamSubscriber*> targets;
   for (const auto id : *change.ids()) {
     if (id < 0 || static_cast<size_t>(id) >= subscribers_.size()) {
@@ -859,11 +1048,30 @@ KvStoreStreamClients::change(const thrift::StreamSubscriberChange& change) {
   for (auto* sub : targets) {
     std::vector<folly::CancellationSource> cancelled;
     sub->control.withWLock([&](auto& control) {
+      if (*change.recoverOnSameConnection()) {
+        if (control.overflowRecovery.status() !=
+            StreamOverflowRecoveryStatus::READY) {
+          throw std::invalid_argument(
+              "Subscriber is not awaiting overflow recovery");
+        }
+        control.overflowRecovery.status() =
+            StreamOverflowRecoveryStatus::PENDING;
+      }
       control.readDelayMs = change.readDelayMs().value_or(control.readDelayMs);
       control.bufferSize = change.bufferSize().value_or(control.bufferSize);
       control.stalled = change.stalled().value_or(control.stalled);
       cancelled.push_back(std::exchange(control.wake, {}));
-      if (*change.reconnect()) {
+      if (*change.reconnect() || *change.cancel()) {
+        control.suspended = *change.cancel();
+        if (control.overflowRecovery.status() ==
+                StreamOverflowRecoveryStatus::READY ||
+            control.overflowRecovery.status() ==
+                StreamOverflowRecoveryStatus::PENDING) {
+          control.overflowRecovery.status() =
+              StreamOverflowRecoveryStatus::FAILED;
+          control.overflowRecovery.error() =
+              "Recovery interrupted by subscriber change";
+        }
         invalidateStream(*sub, control);
         cancelled.push_back(std::exchange(control.reconnect, {}));
       } else if (control.stalled || control.readDelayMs > 0) {
@@ -999,6 +1207,15 @@ KvStoreStreamClients::getInitialSnapshot(int32_t subscriberId) const {
     throw std::invalid_argument("Subscriber has no initial snapshot capture");
   }
   return *control->initialSnapshot;
+}
+
+thrift::StreamOverflowRecovery
+KvStoreStreamClients::getOverflowRecovery(int32_t subscriberId) const {
+  auto& sub = getSubscriber(subscriberId);
+  if (!sub.retainConnectionOnOverflow) {
+    throw std::invalid_argument("Subscriber has no overflow recovery enabled");
+  }
+  return sub.control.rlock()->overflowRecovery;
 }
 
 folly::Try<std::map<std::string, int64_t>>

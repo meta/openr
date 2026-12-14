@@ -24,6 +24,7 @@
 
 #include <fb303/BaseService.h>
 #include <folly/CancellationToken.h>
+#include <folly/SocketAddress.h>
 #include <folly/Synchronized.h>
 #include <folly/synchronization/SaturatingSemaphore.h>
 #include <gmock/gmock.h>
@@ -32,6 +33,7 @@
 #include <thrift/lib/cpp/transport/TTransportException.h>
 #include <thrift/lib/cpp2/TrustedServerException.h>
 #include <thrift/lib/cpp2/protocol/CompactProtocol.h>
+#include <thrift/lib/cpp2/server/Cpp2ConnContext.h>
 #include <thrift/lib/cpp2/server/ThriftServer.h>
 #include <thrift/lib/cpp2/util/ScopedServerInterfaceThread.h>
 
@@ -46,6 +48,7 @@ using thrift::StreamEndReason;
 using thrift::StreamEventKind;
 using thrift::StreamExpectationStatus;
 using thrift::StreamInitialSnapshotStatus;
+using thrift::StreamOverflowRecoveryStatus;
 using thrift::StreamSubscriberState;
 using StatsPredicate = std::function<bool(const thrift::StreamClientsStats&)>;
 
@@ -92,6 +95,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   co_subscribeAndGetAreaKvStores(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::set<std::string>> areas) override {
+    const auto address = peerAddress();
     auto state = state_.wlock();
     state->subscribeFilters.push_back(*filter);
     state->subscribeAreas.push_back(*areas);
@@ -105,6 +109,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
             [this] { streamEnded_.post(); });
     state->publishers.emplace_back(std::move(publisher));
     state->publisherSenderIds.push_back(filter->senderId().value_or(""));
+    state->publisherPeerAddresses.push_back(address);
     if (!state->initialPublications) {
       co_return {{snapshot_}, std::move(stream)};
     }
@@ -123,6 +128,12 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
       }
     }
     co_return {std::move(snapshot), std::move(stream)};
+  }
+
+  folly::coro::Task<std::unique_ptr<std::string>>
+  co_getMyNodeName() override {
+    state_.wlock()->nodeNameProbeAddresses.push_back(peerAddress());
+    co_return std::make_unique<std::string>("fake-node");
   }
 
   folly::coro::Task<std::unique_ptr<thrift::Publication>>
@@ -190,14 +201,30 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   size_t
   streamIndex(const std::string& senderId) const {
     auto state = state_.rlock();
-    const auto it = std::find(
-        state->publisherSenderIds.begin(),
-        state->publisherSenderIds.end(),
-        senderId);
-    if (it == state->publisherSenderIds.end()) {
-      throw std::out_of_range("Unknown publisher sender id: " + senderId);
+    for (size_t i = 0; i < state->publishers.size(); ++i) {
+      if (state->publisherSenderIds.at(i) == senderId &&
+          state->publishers.at(i)) {
+        return i;
+      }
     }
-    return std::distance(state->publisherSenderIds.begin(), it);
+    throw std::out_of_range("No active publisher for sender id: " + senderId);
+  }
+
+  std::vector<std::string>
+  subscribePeerAddresses(const std::string& senderId) const {
+    auto state = state_.rlock();
+    std::vector<std::string> addresses;
+    for (size_t i = 0; i < state->publisherSenderIds.size(); ++i) {
+      if (state->publisherSenderIds.at(i) == senderId) {
+        addresses.push_back(state->publisherPeerAddresses.at(i));
+      }
+    }
+    return addresses;
+  }
+
+  std::vector<std::string>
+  nodeNameProbeAddresses() const {
+    return state_.rlock()->nodeNameProbeAddresses;
   }
 
   std::vector<thrift::KeyDumpParams>
@@ -226,11 +253,22 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     std::optional<std::vector<thrift::Publication>> initialPublications;
     std::vector<std::optional<Publisher>> publishers;
     std::vector<std::string> publisherSenderIds;
+    std::vector<std::string> publisherPeerAddresses;
+    std::vector<std::string> nodeNameProbeAddresses;
     std::vector<thrift::KeyDumpParams> subscribeFilters;
     std::vector<std::set<std::string>> subscribeAreas;
     std::vector<thrift::KeyDumpParams> pollFilters;
     std::vector<std::string> counterRegexes;
   };
+
+  std::string
+  peerAddress() {
+    const auto* request = getRequestContext();
+    const auto* connection =
+        request ? request->getConnectionContext() : nullptr;
+    const auto* peer = connection ? connection->getPeerAddress() : nullptr;
+    return peer ? peer->describe() : "";
+  }
 
   std::optional<Publisher>
   take(size_t stream) {
@@ -939,6 +977,121 @@ TEST_F(KvStoreStreamClientsTest, ChangeRejectsUnknownSubscriber) {
   EXPECT_THROW(clients_->change(change), std::invalid_argument);
 
   EXPECT_EQ(0, *subscriber(0).readDelayMs());
+}
+
+TEST_F(KvStoreStreamClientsTest, CancelsOneSubscriberOnSharedConnection) {
+  auto group = makeSubscriberGroup(2);
+  group.senderId() = "scale-{id}";
+  group.connectionGroup() = "holders";
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming());
+  ASSERT_TRUE(waitForStreaming(1));
+  const auto first = fake_->subscribePeerAddresses("scale-0");
+  ASSERT_EQ(1, first.size());
+  EXPECT_FALSE(first.front().empty());
+  EXPECT_EQ(first, fake_->subscribePeerAddresses("scale-1"));
+
+  auto cancel = makeChange({});
+  cancel.cancel() = true;
+  EXPECT_THROW(clients_->change(cancel), std::invalid_argument);
+  cancel.ids() = {0};
+  clients_->change(cancel);
+  ASSERT_TRUE(waitForSubscriber(0, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::STOPPED;
+  }));
+  ASSERT_TRUE(fake_->waitStreamEnded());
+  EXPECT_EQ(StreamEndReason::CLIENT_CANCEL, *subscriber(0).lastEndReason());
+  fake_->publish(
+      fake_->streamIndex("scale-1"), makePublication({"adj:healthy"}));
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  EXPECT_EQ(1, *subscriber(0).subscribeAttempts());
+  EXPECT_EQ(1, *subscriber(1).subscribeAttempts());
+}
+
+TEST_F(KvStoreStreamClientsTest, RecoversAfterOverflowOnSameConnection) {
+  auto group = makeSubscriberGroup(2);
+  group.senderId() = "scale-{id}";
+  group.retainConnectionOnOverflow() = true;
+  group.captureInitialSnapshot() = true;
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming());
+  ASSERT_TRUE(waitForStreaming(1));
+
+  auto recover = makeChange({0});
+  recover.recoverOnSameConnection() = true;
+  EXPECT_THROW(clients_->change(recover), std::invalid_argument);
+  fake_->fail(
+      fake_->streamIndex("scale-0"), "KvStore stream queue limit exceeded");
+  ASSERT_TRUE(waitForSubscriber(0, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::AWAITING_RECOVERY;
+  }));
+  EXPECT_EQ(
+      StreamOverflowRecoveryStatus::READY,
+      *clients_->getOverflowRecovery(0).status());
+  EXPECT_EQ(1, *subscriber(0).subscribeAttempts());
+
+  fake_->publish(
+      fake_->streamIndex("scale-1"), makePublication({"adj:healthy"}));
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  const auto replacement = makePublication({"adj:replacement"});
+  fake_->setInitialPublications({replacement});
+  clients_->change(recover);
+  ASSERT_TRUE(waitForSubscriptions(0, 2));
+  const auto result = clients_->getOverflowRecovery(0);
+  EXPECT_EQ(StreamOverflowRecoveryStatus::SUCCEEDED, *result.status());
+  ASSERT_TRUE(result.nodeName());
+  EXPECT_EQ("fake-node", *result.nodeName());
+  ASSERT_TRUE(result.snapshot());
+  EXPECT_EQ(
+      StreamInitialSnapshotStatus::CAPTURED, *result.snapshot()->status());
+  EXPECT_EQ(
+      std::vector<thrift::Publication>{replacement},
+      *result.snapshot()->publications());
+
+  const auto addresses = fake_->subscribePeerAddresses("scale-0");
+  ASSERT_EQ(2, addresses.size());
+  EXPECT_FALSE(addresses.front().empty());
+  EXPECT_EQ(addresses.front(), addresses.back());
+  EXPECT_EQ(
+      std::vector<std::string>{addresses.front()},
+      fake_->nodeNameProbeAddresses());
+  fake_->publish(
+      fake_->streamIndex("scale-0"), makePublication({"adj:recovered"}));
+  fake_->publish(
+      fake_->streamIndex("scale-1"), makePublication({"adj:healthy-later"}));
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 2; }));
+  EXPECT_EQ(1, *subscriber(1).subscriptions());
+}
+
+TEST_F(KvStoreStreamClientsTest, ReportsRejectedSameConnectionRecovery) {
+  auto group = makeSubscriberGroup();
+  group.senderId() = "scale-{id}";
+  group.retainConnectionOnOverflow() = true;
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming());
+  fake_->fail(
+      fake_->streamIndex("scale-0"), "KvStore stream queue limit exceeded");
+  ASSERT_TRUE(waitForSubscriber(0, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::AWAITING_RECOVERY;
+  }));
+  fake_->setRejects(1);
+  auto recover = makeChange({0});
+  recover.recoverOnSameConnection() = true;
+  clients_->change(recover);
+  ASSERT_TRUE(waitForSubscriber(0, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::STOPPED;
+  }));
+  const auto result = clients_->getOverflowRecovery(0);
+  EXPECT_EQ(StreamOverflowRecoveryStatus::FAILED, *result.status());
+  ASSERT_TRUE(result.error());
+  EXPECT_THAT(*result.error(), testing::HasSubstr("too many subscribers"));
+  EXPECT_EQ(2, *subscriber(0).subscribeAttempts());
+  EXPECT_EQ(1, *subscriber(0).subscriptions());
 }
 
 // A poller sends its filter and records each response.

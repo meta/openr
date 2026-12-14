@@ -125,6 +125,17 @@ stream end reasons (LOADSHEDDING, OVERFLOW, BUDGET, CREDIT_TIMEOUT, SHUTDOWN,
 CONNECTION, COMPLETED, CLIENT_CANCEL). It also prints the DUT counters that
 match `--counters` (default `^subscribers\.kvstore`).
 
+Set `connectionGroup: "holders"` on subscriber groups to share one connection.
+Use `scaletest stream-change --ids 0 --cancel` to stop one subscriber. The
+other subscribers on the connection continue reading.
+
+Set `retainConnectionOnOverflow: true` to hold the affected connection after
+overflow. After `stream-stats` shows `AWAITING_RECOVERY`, run
+`scaletest stream-change --ids 0 --resume --recover-on-same-connection`.
+Read the result with `scaletest stream-recovery --subscriber 0`.
+The tester calls `getMyNodeName` and subscribes on the retained connection.
+Set `captureInitialSnapshot: true` to include the replacement snapshot.
+
 `stream-scenario <name>` starts the clients, runs one test, prints the stats
 and DUT counters after each phase, and stops the clients. `--dut-host` and
 `--dut-port` name the DUT; without them, the scenario uses the session DUT:

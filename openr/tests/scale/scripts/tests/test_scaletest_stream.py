@@ -25,6 +25,8 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamExpectationStatus,
     StreamInitialSnapshot,
     StreamInitialSnapshotStatus,
+    StreamOverflowRecovery,
+    StreamOverflowRecoveryStatus,
     StreamPollerGroup,
     StreamPollerStats,
     StreamPublicationExpectation,
@@ -41,7 +43,9 @@ from openr.tests.scale.scripts.scaletest_stream import (
     build_change,
     build_stream_config,
     cmd_stream_arm_expect,
+    cmd_stream_change,
     cmd_stream_expect,
+    cmd_stream_recovery,
     cmd_stream_snapshot,
     format_stream_stats,
     run_scenario,
@@ -213,6 +217,33 @@ class StreamExpectationTest(later.unittest.TestCase):
             )
         )
         self.assertEqual("58\n", out.getvalue())
+
+    async def test_changes_one_subscriber_and_reads_recovery(self) -> None:
+        client = AsyncMock()
+        for option, change in (
+            ("--cancel", StreamSubscriberChange(ids=[2], cancel=True)),
+            (
+                "--recover-on-same-connection",
+                StreamSubscriberChange(ids=[2], recoverOnSameConnection=True),
+            ),
+        ):
+            args = _parse_args(["stream-change", "--ids", "2", option])
+            self.assertEqual(0, await cmd_stream_change(client, args))
+            client.changeStreamSubscribers.assert_awaited_with(change)
+
+        expected = StreamOverflowRecovery(
+            status=StreamOverflowRecoveryStatus.SUCCEEDED, nodeName="dut"
+        )
+        client.getStreamOverflowRecovery.return_value = expected
+        args = _parse_args(["stream-recovery", "--subscriber", "2"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(0, await cmd_stream_recovery(client, args))
+        client.getStreamOverflowRecovery.assert_awaited_once_with(2)
+        self.assertEqual(
+            expected,
+            deserialize(StreamOverflowRecovery, out.getvalue().encode(), Protocol.JSON),
+        )
 
     async def test_expect_waits_and_returns_terminal_verdict(self) -> None:
         client = AsyncMock()
