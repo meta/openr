@@ -1466,6 +1466,50 @@ TEST_F(FibTestFixture, SyncFibProgramming) {
   EXPECT_EQ(0, fibRouteUpdatesQueueReader.size());
 }
 
+TEST_F(FibTestFixture, ResyncPublishesChangesFromFailedAttempts_WB) {
+  const auto oldPrefix = toIPNetwork(prefix1);
+  const auto newPrefix = toIPNetwork(prefix2);
+  DecisionRouteUpdate initial;
+  initial.addRouteToUpdate(RibUnicastEntry(oldPrefix, {path1_2_1}));
+  routeUpdatesQueue.push(std::move(initial));
+  EXPECT_EQ(
+      DecisionRouteUpdate::FULL_SYNC,
+      fibRouteUpdatesQueueReader.get().value().type);
+
+  mockFibHandler_->startUnicastObservation();
+  mockFibHandler_->setHandlerHealthyState(/*isHealthy=*/false);
+  mockFibHandler_->restart();
+  mockFibHandler_->waitForUnhealthyException();
+
+  DecisionRouteUpdate changed;
+  changed.unicastRoutesToDelete.emplace(oldPrefix);
+  changed.addRouteToUpdate(RibUnicastEntry(newPrefix, {path1_2_1}));
+  routeUpdatesQueue.push(changed);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds{10};
+  bool sawRejectedChanges = false;
+  for (auto now = std::chrono::steady_clock::now(); now < deadline;
+       now = std::chrono::steady_clock::now()) {
+    const auto call = mockFibHandler_->awaitUnicastCall(
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
+    if (!call) {
+      break;
+    }
+    if (call->method == "syncFib" && !call->accepted &&
+        call->routes.size() == 1 && *call->routes.front().dest() == prefix2) {
+      sawRejectedChanges = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(sawRejectedChanges);
+  EXPECT_EQ(0, fibRouteUpdatesQueueReader.size());
+
+  mockFibHandler_->setHandlerHealthyState(/*isHealthy=*/true);
+  const auto publication = fibRouteUpdatesQueueReader.get().value();
+  EXPECT_EQ(DecisionRouteUpdate::INCREMENTAL, publication.type);
+  EXPECT_TRUE(checkEqualDecisionRouteUpdate(changed, publication));
+}
+
 /**
  * Validates incremental route programming and its error handling.
  * - Add P1

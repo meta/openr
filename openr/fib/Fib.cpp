@@ -404,14 +404,19 @@ Fib::getFibUpdatesReader(size_t maxBytes, size_t maxMessages) {
 
 void
 Fib::RouteState::update(const DecisionRouteUpdate& routeUpdate) {
-  // Add/Update unicast routes to update
+  const bool deferNotification = state == SYNCING && isInitialSynced;
   for (const auto& [prefix, route] : routeUpdate.unicastRoutesToUpdate) {
     unicastRoutes.insert_or_assign(prefix, route);
+    if (deferNotification) {
+      deferredResyncNotifications.insert(prefix);
+    }
   }
 
-  // Delete unicast routes
   for (const auto& dest : routeUpdate.unicastRoutesToDelete) {
     unicastRoutes.erase(dest);
+    if (deferNotification) {
+      deferredResyncNotifications.insert(dest);
+    }
   }
 }
 
@@ -800,6 +805,15 @@ Fib::syncRoutes() {
    * partial failures we remove routes from this update.
    */
   auto fibRouteUpdates = routeState_.createUpdate();
+  for (const auto& prefix : routeState_.deferredResyncNotifications) {
+    const auto route = routeState_.unicastRoutes.find(prefix);
+    if (route != routeState_.unicastRoutes.end()) {
+      fibRouteUpdates.unicastRoutesToUpdate.insert_or_assign(
+          prefix, route->second);
+    } else {
+      fibRouteUpdates.unicastRoutesToDelete.emplace(prefix);
+    }
+  }
 
   // update flat counters here as they depend on routeState_ and its change
   updateGlobalCounters();
@@ -882,6 +896,7 @@ Fib::syncRoutes() {
    * Publish route update. We'll do so only if sync is successful.
    * NOTE: even empty Fib sync will be published to fibRouteUpdatesQueue_.
    */
+  routeState_.deferredResyncNotifications.clear();
   fibRouteUpdatesQueue_.push(std::move(fibRouteUpdates));
 
   // Transition state on successful sync. Also record our first sync

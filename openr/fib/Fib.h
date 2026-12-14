@@ -8,6 +8,7 @@
 #pragma once
 
 #include <folly/container/F14Map.h>
+#include <folly/container/F14Set.h>
 #include <folly/fibers/Semaphore.h>
 #include <folly/io/async/AsyncSocket.h>
 #include <folly/io/async/AsyncTimeout.h>
@@ -212,6 +213,9 @@ class Fib final : public OpenrEventBase {
     // Non modified copy of Unicast and MPLS routes received from Decision
     folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry> unicastRoutes;
     folly::F14FastMap<int32_t, RibMplsEntry> mplsRoutes;
+
+    // Prefixes changed during a restart sync, awaiting publication to clients.
+    folly::F14FastSet<folly::CIDRNetwork> deferredResyncNotifications;
 
     /**
      * Set of route keys (prefixes & labels) that needs to be updated in HW. Two
