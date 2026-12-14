@@ -242,6 +242,7 @@ OpenrE2eLab::Impl::awaitFibServiceCall(std::chrono::milliseconds timeout) {
       }
     }
   }
+  observation.routes = std::move(call->routes);
   return observation;
 }
 

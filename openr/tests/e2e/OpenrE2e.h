@@ -74,6 +74,7 @@ class OpenrE2eLab final {
     // Populated only for typed PlatformFibUpdateError results.
     std::vector<std::string> failedAddPrefixes{};
     std::vector<std::string> failedDeletePrefixes{};
+    std::vector<thrift::UnicastRoute> routes{};
   };
 
   // Start before or after lab startup. Starting again discards buffered calls.
