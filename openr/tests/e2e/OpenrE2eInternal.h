@@ -78,7 +78,11 @@ class OpenrE2eLab::Impl final {
   bool awaitRouteAbsent(
       const std::string& cidr, std::chrono::milliseconds timeout);
   bool awaitComputedRoute(
-      const std::string& cidr, std::chrono::milliseconds timeout);
+      const std::string& cidr,
+      bool isPresent,
+      std::chrono::milliseconds timeout);
+  std::shared_ptr<FibProcessingPause> pauseFibProcessingForTest(
+      std::chrono::milliseconds timeout);
 
  private:
   struct Peer {

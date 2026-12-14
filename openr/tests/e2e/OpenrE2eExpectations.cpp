@@ -166,7 +166,9 @@ OpenrE2eLab::Impl::awaitRouteAbsent(
 
 bool
 OpenrE2eLab::Impl::awaitComputedRoute(
-    const std::string& cidr, std::chrono::milliseconds timeout) {
+    const std::string& cidr,
+    bool isPresent,
+    std::chrono::milliseconds timeout) {
   requireStarted();
   const auto target = folly::IPAddress::createNetwork(cidr);
   return awaitUntil(timeout, [&](Clock::time_point deadline) {
@@ -191,12 +193,13 @@ OpenrE2eLab::Impl::awaitComputedRoute(
       }
       return false;
     }
-    return std::any_of(
+    const bool found = std::any_of(
         routes.unicastRoutes()->begin(),
         routes.unicastRoutes()->end(),
         [&](const auto& route) {
           return toIPNetwork(*route.dest()) == target;
         });
+    return found == isPresent;
   });
 }
 
@@ -267,7 +270,13 @@ OpenrE2eLab::awaitRouteAbsent(
 bool
 OpenrE2eLab::awaitComputedRoute(
     const std::string& cidr, std::chrono::milliseconds timeout) {
-  return impl_->awaitComputedRoute(cidr, timeout);
+  return impl_->awaitComputedRoute(cidr, /*isPresent=*/true, timeout);
+}
+
+bool
+OpenrE2eLab::awaitComputedRouteAbsent(
+    const std::string& cidr, std::chrono::milliseconds timeout) {
+  return impl_->awaitComputedRoute(cidr, /*isPresent=*/false, timeout);
 }
 
 } // namespace openr::e2e

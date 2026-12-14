@@ -226,6 +226,18 @@ OpenrE2eLab::Impl::stop() {
   platform_.stop();
 }
 
+std::shared_ptr<FibProcessingPause>
+OpenrE2eLab::Impl::pauseFibProcessingForTest(
+    std::chrono::milliseconds timeout) {
+  requireStarted();
+  return graph_->pauseFibProcessingForTest(timeout);
+}
+
+std::shared_ptr<FibProcessingPause>
+OpenrE2eLab::pauseFibProcessingForTest(std::chrono::milliseconds timeout) {
+  return impl_->pauseFibProcessingForTest(timeout);
+}
+
 void
 OpenrE2eLab::Impl::advertiseLocalPrefix(const std::string& cidr) {
   requireStarted();

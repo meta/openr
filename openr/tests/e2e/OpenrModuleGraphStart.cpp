@@ -8,6 +8,8 @@
 #include <openr/tests/e2e/OpenrModuleGraphInternal.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -33,6 +35,73 @@
 #include <openr/tests/mocks/MockIoProvider.h>
 
 namespace openr::e2e {
+namespace {
+
+struct FibPauseGate {
+  using Clock = std::chrono::steady_clock;
+
+  void
+  blockUntil(Clock::time_point deadline) {
+    std::unique_lock lock(mutex);
+    entered = true;
+    changed.notify_all();
+    changed.wait_until(lock, deadline, [this] { return released; });
+  }
+
+  bool
+  waitUntilEntered(Clock::time_point deadline) {
+    std::unique_lock lock(mutex);
+    return changed.wait_until(lock, deadline, [this] { return entered; });
+  }
+
+  void
+  release() {
+    std::lock_guard lock(mutex);
+    released = true;
+    changed.notify_all();
+  }
+
+ private:
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool entered{false};
+  bool released{false};
+};
+
+} // namespace
+
+class FibProcessingPause final {
+ public:
+  explicit FibProcessingPause(std::shared_ptr<FibPauseGate> gate)
+      : gate_(std::move(gate)) {}
+
+  ~FibProcessingPause() {
+    gate_->release();
+  }
+
+ private:
+  std::shared_ptr<FibPauseGate> gate_;
+};
+
+std::shared_ptr<FibProcessingPause>
+OpenrModuleGraph::pauseFibProcessingForTest(std::chrono::milliseconds timeout) {
+  if (!impl_->fib_ || impl_->stopped_) {
+    throw std::logic_error(
+        "Open/R Fib must be running before requesting a pause");
+  }
+  if (timeout <= std::chrono::milliseconds::zero()) {
+    throw std::invalid_argument("Fib pause requires a positive timeout");
+  }
+  const auto deadline = FibPauseGate::Clock::now() + timeout;
+  auto gate = std::make_shared<FibPauseGate>();
+  auto pause = std::make_shared<FibProcessingPause>(gate);
+  impl_->fib_->runInEventBaseThread(
+      [gate, deadline] { gate->blockUntil(deadline); });
+  if (!gate->waitUntilEntered(deadline)) {
+    throw std::runtime_error("Timed out entering the Fib processing pause");
+  }
+  return pause;
+}
 
 void
 OpenrModuleGraph::Impl::start() {

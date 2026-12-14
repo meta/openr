@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 
@@ -17,6 +18,7 @@ class MockIoProvider;
 
 namespace openr::e2e {
 
+class FibProcessingPause;
 class OpenrKvStoreService;
 class OpenrQueueBundle;
 class TestPlatform;
@@ -38,6 +40,8 @@ class OpenrModuleGraph final {
   void start();
   void stop();
   uint16_t controlPort() const;
+  [[nodiscard]] std::shared_ptr<FibProcessingPause> pauseFibProcessingForTest(
+      std::chrono::milliseconds timeout);
 
  private:
   class Impl;
