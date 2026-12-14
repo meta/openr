@@ -221,6 +221,36 @@ ScaleTestServerHandler::sync_upLink(
 }
 
 void
+ScaleTestServerHandler::sync_setLinkState(
+    std::unique_ptr<thrift::LinkRef> link, bool up) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->setLinkState(*link, up);
+}
+
+void
+ScaleTestServerHandler::sync_flapLinkRef(
+    std::unique_ptr<thrift::LinkRef> link, int32_t cycles, int32_t intervalMs) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->flapLinkRef(*link, cycles, intervalMs);
+}
+
+void
+ScaleTestServerHandler::sync_setLinkMetric(
+    std::unique_ptr<thrift::LinkRef> link, int32_t metric) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->setLinkMetric(*link, metric);
+}
+
+void
 ScaleTestServerHandler::sync_downNodes(
     std::unique_ptr<std::vector<std::string>> nodeNames) {
   auto snap = snapshot();

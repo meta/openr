@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -156,6 +157,31 @@ expectWritesInAreas(
   EXPECT_EQ(actualAreas, expectedAreas);
 }
 
+std::map<std::string, thrift::Adjacency>
+readPeerAdjacencies(
+    const AreaRecordingDut::Writes& writes,
+    const std::string& node,
+    const std::string& peer) {
+  const auto key = "adj:" + node;
+  for (auto it = writes.rbegin(); it != writes.rend(); ++it) {
+    const auto found = it->second.find(key);
+    if (found == it->second.end()) {
+      continue;
+    }
+    thrift::AdjacencyDatabase database;
+    apache::thrift::CompactSerializer::deserialize(
+        *found->second.value(), database);
+    std::map<std::string, thrift::Adjacency> result;
+    for (const auto& adj : *database.adjacencies()) {
+      if (*adj.otherNodeName() == peer) {
+        result.emplace(*adj.ifName(), adj);
+      }
+    }
+    return result;
+  }
+  throw std::runtime_error("No write for " + key);
+}
+
 } // namespace
 
 TEST(ScaleTestSessionAreaTest, NodeAndLinkMutationsKeepTheirOriginatingAreas) {
@@ -215,6 +241,103 @@ TEST(ScaleTestSessionAreaTest, NodeAndLinkMutationsKeepTheirOriginatingAreas) {
   expectWritesInAreas(dut->takeWrites(), session, {"pod", "plane"});
   session.upNodes(nodes);
   expectWritesInAreas(dut->takeWrites(), session, {"pod", "plane"});
+}
+
+TEST_F(ScaleTestServerHandlerTest, SelectsOnlyOneParallelLink) {
+  auto dut = std::make_shared<AreaRecordingDut>();
+  apache::thrift::ScopedServerInterfaceThread dutServer(dut);
+  auto cfg = test::MakeTestConfig();
+  cfg.dut()->port() = dutServer.getPort();
+  cfg.topology()->areas() = {"pod", "plane"};
+  cfg.injection()->injectTopology() = true;
+
+  const Session shape(cfg, /*basePortOverride=*/0);
+  const auto [a, b] = test::FindAdjacentPair(shape);
+  const auto& router = shape.topology().getRouter(a);
+  const auto samePeer = [&](const auto& adjacency) {
+    return adjacency.remoteRouterName == b;
+  };
+  const auto original = std::find_if(
+      router.adjacencies.begin(), router.adjacencies.end(), samePeer);
+  ASSERT_NE(original, router.adjacencies.end());
+  const auto selected =
+      std::find_if(original + 1, router.adjacencies.end(), samePeer);
+  ASSERT_NE(selected, router.adjacencies.end());
+
+  client_->sync_startTest(cfg);
+  const auto initial = dut->takeWrites();
+  const auto initialA = readPeerAdjacencies(initial, a, b);
+  const auto initialB = readPeerAdjacencies(initial, b, a);
+  ASSERT_EQ(initialA.size(), 2);
+  ASSERT_EQ(initialB.size(), 2);
+
+  thrift::LinkRef exact;
+  exact.localNode() = a;
+  exact.remoteNode() = b;
+  exact.localIfName() = selected->localIfName;
+  exact.remoteIfName() = selected->remoteIfName;
+  auto wrong = exact;
+  wrong.remoteIfName() = original->remoteIfName;
+  EXPECT_THROW(
+      client_->sync_setLinkState(wrong, false), thrift::UnknownAdjacencyError);
+  auto ambiguous = exact;
+  ambiguous.localIfName().reset();
+  ambiguous.remoteIfName().reset();
+  EXPECT_THROW(
+      client_->sync_setLinkMetric(ambiguous, 50),
+      thrift::UnknownAdjacencyError);
+  EXPECT_TRUE(dut->takeWrites().empty());
+
+  client_->sync_setLinkMetric(exact, 50);
+  const auto metric = dut->takeWrites();
+  ASSERT_EQ(metric.size(), 1);
+  EXPECT_EQ(metric.front().first, router.area);
+  EXPECT_EQ(metric.front().second.size(), 1);
+  const auto updated = readPeerAdjacencies(metric, a, b);
+  EXPECT_EQ(*updated.at(selected->localIfName).metric(), 50);
+  EXPECT_EQ(
+      *updated.at(selected->localIfName).rtt(),
+      *initialA.at(selected->localIfName).rtt());
+  EXPECT_EQ(
+      updated.at(original->localIfName), initialA.at(original->localIfName));
+
+  client_->sync_setLinkState(exact, false);
+  const auto down = dut->takeWrites();
+  const auto downA = readPeerAdjacencies(down, a, b);
+  const auto downB = readPeerAdjacencies(down, b, a);
+  ASSERT_EQ(downA.size(), 1);
+  ASSERT_EQ(downB.size(), 1);
+  EXPECT_EQ(
+      downA.at(original->localIfName), initialA.at(original->localIfName));
+  EXPECT_EQ(
+      downB.at(original->remoteIfName), initialB.at(original->remoteIfName));
+
+  thrift::LinkRef reversed;
+  reversed.localNode() = b;
+  reversed.remoteNode() = a;
+  reversed.localIfName() = selected->remoteIfName;
+  client_->sync_setLinkState(reversed, true);
+  const auto up = dut->takeWrites();
+  EXPECT_EQ(readPeerAdjacencies(up, a, b), updated);
+  EXPECT_EQ(readPeerAdjacencies(up, b, a), initialB);
+
+  dut->failNextWrite();
+  EXPECT_ANY_THROW(client_->sync_setLinkState(exact, false));
+  const auto rolledBack = dut->takeWrites();
+  ASSERT_EQ(rolledBack.size(), 2);
+  EXPECT_EQ(readPeerAdjacencies(rolledBack, a, b), updated);
+  EXPECT_EQ(readPeerAdjacencies(rolledBack, b, a), initialB);
+
+  client_->sync_downLink(a, b);
+  const auto downPair = dut->takeWrites();
+  EXPECT_TRUE(readPeerAdjacencies(downPair, a, b).empty());
+  EXPECT_TRUE(readPeerAdjacencies(downPair, b, a).empty());
+  client_->sync_upLink(a, b);
+  const auto upPair = dut->takeWrites();
+  EXPECT_EQ(readPeerAdjacencies(upPair, a, b), updated);
+  EXPECT_EQ(readPeerAdjacencies(upPair, b, a), initialB);
+
+  client_->sync_stopTest();
 }
 
 TEST_F(ScaleTestServerHandlerTest, ExactSyntheticPrefixLifecycle) {

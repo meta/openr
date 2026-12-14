@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <algorithm>
 #include <chrono>
 
 #include <folly/synchronization/Baton.h>
@@ -398,6 +399,34 @@ TEST(SessionTest, FlapLinkRunsToCompletionInBackground) {
       << "background flap did not complete";
   // A completed down/up flap leaves the link restored.
   EXPECT_TRUE(s.getStatus().downedLinks()->empty());
+}
+
+TEST(SessionTest, PairFlapPreservesPreviouslyDownedParallelLink) {
+  auto cfg = test::MakeTestConfig();
+  folly::Baton<> done;
+  Session session(cfg, /*basePortOverride=*/0);
+  const auto [a, b] = test::FindAdjacentPair(session);
+  const auto& adjacencies = session.topology().getRouter(a).adjacencies;
+  const auto samePeer = [&](const auto& adj) {
+    return adj.remoteRouterName == b;
+  };
+  ASSERT_EQ(std::count_if(adjacencies.begin(), adjacencies.end(), samePeer), 2);
+  const auto selected =
+      std::find_if(adjacencies.begin(), adjacencies.end(), samePeer);
+  thrift::LinkRef link;
+  link.localNode() = a;
+  link.remoteNode() = b;
+  link.localIfName() = selected->localIfName;
+  session.setLinkState(link, /*up=*/false);
+  const auto expected = *session.getStatus().downedLinks();
+  ASSERT_EQ(expected.size(), 1);
+  EXPECT_TRUE(expected.front().localIfName().has_value());
+  EXPECT_TRUE(expected.front().remoteIfName().has_value());
+
+  session.setFlapDoneCallbackForTest([&] { done.post(); });
+  session.flapLink(a, b, /*cycles=*/1, /*intervalMs=*/0);
+  ASSERT_TRUE(done.try_wait_for(std::chrono::seconds(30)));
+  EXPECT_EQ(*session.getStatus().downedLinks(), expected);
 }
 
 TEST(SessionTest, DownLinkRejectsIfEndpointAlreadyDowned) {

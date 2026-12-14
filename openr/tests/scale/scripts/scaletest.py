@@ -13,7 +13,8 @@ Subcommands:
   nodes                   List node names in the active session.
   down <node>             Down a node.
   up <node>               Up a node.
-  down-link <a> <b>       Down the adjacency between two nodes.
+  down-link <a> <b>       Down links between two nodes.
+  set-link-metric <a> <b> <metric>  Change the local adjacency metric.
   up-link <a> <b>         Up the adjacency between two nodes.
   down-nodes <n...>       Down multiple nodes atomically (one convergence event).
   up-nodes <n...>         Up multiple nodes atomically.
@@ -143,7 +144,13 @@ def _format_status(status: Any) -> str:
     if status.downedLinks:
         lines.append("downedLinks:")
         for lr in status.downedLinks:
-            lines.append(f"  - {lr.localNode} <-> {lr.remoteNode}")
+            local = lr.localNode
+            remote = lr.remoteNode
+            if lr.localIfName is not None:
+                local += f"@{lr.localIfName}"
+            if lr.remoteIfName is not None:
+                remote += f"@{lr.remoteIfName}"
+            lines.append(f"  - {local} <-> {remote}")
     if status.activeConfig is not None:
         cfg = status.activeConfig
         lines.append("activeConfig:")
@@ -198,17 +205,40 @@ async def _cmd_up(client: ScaleTestServer.Async, args: argparse.Namespace) -> in
     return 0
 
 
+def _link_ref(a: str, b: str, args: argparse.Namespace) -> LinkRef:
+    return LinkRef(
+        localNode=a,
+        remoteNode=b,
+        localIfName=args.local_interface,
+        remoteIfName=args.remote_interface,
+    )
+
+
 async def _cmd_down_link(
     client: ScaleTestServer.Async, args: argparse.Namespace
 ) -> int:
-    await client.downLink(args.a, args.b)
+    if args.local_interface is None and args.remote_interface is None:
+        await client.downLink(args.a, args.b)
+    else:
+        await client.setLinkState(_link_ref(args.a, args.b, args), False)
     print(f"down-link: {args.a} <-> {args.b}")
     return 0
 
 
 async def _cmd_up_link(client: ScaleTestServer.Async, args: argparse.Namespace) -> int:
-    await client.upLink(args.a, args.b)
+    if args.local_interface is None and args.remote_interface is None:
+        await client.upLink(args.a, args.b)
+    else:
+        await client.setLinkState(_link_ref(args.a, args.b, args), True)
     print(f"up-link: {args.a} <-> {args.b}")
+    return 0
+
+
+async def _cmd_set_link_metric(
+    client: ScaleTestServer.Async, args: argparse.Namespace
+) -> int:
+    await client.setLinkMetric(_link_ref(args.a, args.b, args), args.metric)
+    print(f"set-link-metric: {args.a} -> {args.b} metric={args.metric}")
     return 0
 
 
@@ -257,7 +287,14 @@ async def _cmd_flap_link(
 ) -> int:
     link = _parse_link(args.link)
     # Fire-and-forget: the server validates then runs the flap in the background.
-    await client.flapLink(link.localNode, link.remoteNode, args.cycles, args.interval)
+    if args.local_interface is None and args.remote_interface is None:
+        await client.flapLink(
+            link.localNode, link.remoteNode, args.cycles, args.interval
+        )
+    else:
+        await client.flapLinkRef(
+            _link_ref(link.localNode, link.remoteNode, args), args.cycles, args.interval
+        )
     print(f"flap-link started: {args.link} x{args.cycles} @ {args.interval}ms")
     return 0
 
@@ -327,6 +364,7 @@ def _get_handlers() -> dict[str, Any]:
         "up": _cmd_up,
         "down-link": _cmd_down_link,
         "up-link": _cmd_up_link,
+        "set-link-metric": _cmd_set_link_metric,
         "down-nodes": _cmd_down_nodes,
         "up-nodes": _cmd_up_nodes,
         "down-links": _cmd_down_links,
@@ -338,6 +376,11 @@ def _get_handlers() -> dict[str, Any]:
         "verify-routes": _cmd_verify_routes,
         **stream_handlers(),
     }
+
+
+def _add_link_interface_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--local-interface", help="Local interface of an exact link")
+    parser.add_argument("--remote-interface", help="Remote interface of an exact link")
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -369,9 +412,17 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     p_dl = sub.add_parser("down-link", help="Down an adjacency")
     p_dl.add_argument("a")
     p_dl.add_argument("b")
+    _add_link_interface_args(p_dl)
     p_ul = sub.add_parser("up-link", help="Up an adjacency")
     p_ul.add_argument("a")
     p_ul.add_argument("b")
+    _add_link_interface_args(p_ul)
+
+    p_metric = sub.add_parser("set-link-metric", help="Set the local adjacency metric")
+    p_metric.add_argument("a")
+    p_metric.add_argument("b")
+    p_metric.add_argument("metric", type=int)
+    _add_link_interface_args(p_metric)
 
     p_dns = sub.add_parser(
         "down-nodes", help="Down multiple nodes atomically (one convergence event)"
@@ -389,6 +440,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "flap-link", help="Flap a link (fire-and-forget: down/up cycles)"
     )
     p_flk.add_argument("link", help="Link as localNode:remoteNode")
+    _add_link_interface_args(p_flk)
     p_flk.add_argument("--cycles", type=int, default=5, help="Number of down/up cycles")
     p_flk.add_argument(
         "--interval", type=int, default=1000, help="Wait between toggles (ms)"

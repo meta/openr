@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <compare>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -67,6 +68,9 @@ class Session {
   void upNode(const std::string& name);
   void downLink(const std::string& a, const std::string& b);
   void upLink(const std::string& a, const std::string& b);
+  void setLinkState(const thrift::LinkRef& link, bool up);
+  void flapLinkRef(const thrift::LinkRef& link, int cycles, int intervalMs);
+  void setLinkMetric(const thrift::LinkRef& link, int32_t metric);
 
   /*
    * Bulk mutations: apply to a SET of nodes/links as one coherent KvStore
@@ -154,22 +158,33 @@ class Session {
   void onTimerTick();
   void bumpFakeKeys();
 
-  /*
-   * Neighbors to omit from `node`'s adj DB given the current downed state: the
-   * union of its operator-downed links (downedLinks_) and any adjacent downed
-   * nodes (downedNodes_). Caller must hold mutationMutex_. This is the single
-   * source of truth the bulk ops use to rebuild an up node's adjacencies once
-   * against the final state.
-   */
-  std::set<std::string> omitSetFor(const std::string& node) const;
+  struct LinkEndpoint {
+    std::string node;
+    std::string ifName;
+
+    auto operator<=>(const LinkEndpoint&) const = default;
+  };
+  using LinkKey = std::pair<LinkEndpoint, LinkEndpoint>;
+  using KeyValsByArea = KvStoreThriftInjector::KeyValsByArea;
+
+  static LinkKey makeLinkKey(LinkEndpoint local, LinkEndpoint remote);
+  static thrift::LinkRef linkRef(const LinkKey& key, bool includeInterfaces);
+  std::set<LinkKey> resolveLinks(const thrift::LinkRef& ref) const;
+  std::set<LinkKey> resolveLinkChanges(
+      const std::vector<thrift::LinkRef>& refs, bool up) const;
+  void setLinks(const std::vector<thrift::LinkRef>& refs, bool up);
+  void setDownedLinks(const std::set<LinkKey>& links, bool down);
+  std::set<std::string> activeNeighbors(const VirtualRouter& router) const;
+  KeyValsByArea buildAdjacencyKeyVals(const std::set<std::string>& nodes);
+  void publishAdjacencyChanges(
+      const std::set<std::string>& nodes, const char* op);
+  void restoreAdjacencyChanges(const std::set<std::string>& nodes);
 
   int64_t publishPrefix(
       const std::string& node,
       const std::string& area,
       thrift::PrefixEntry prefix,
       bool withdraw);
-
-  using KeyValsByArea = KvStoreThriftInjector::KeyValsByArea;
 
   void propagateKeyVals(const KeyValsByArea& keyValsByArea);
   void injectKeyVals(const KeyValsByArea& keyValsByArea);
@@ -187,7 +202,9 @@ class Session {
 
   mutable std::mutex mutationMutex_;
   std::set<std::string> downedNodes_;
-  std::set<std::pair<std::string, std::string>> downedLinks_;
+  std::set<LinkKey> downedLinks_;
+  // Metric overrides use the advertising direction of the link.
+  std::map<LinkKey, int32_t> linkMetrics_;
   std::atomic<int64_t> cmdVersion_{1};
   std::atomic<int64_t> fakeKeyVersion_{1};
   std::map<std::string, int64_t> prefixVersions_;

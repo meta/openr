@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 
 #include <openr/common/LsdbUtil.h>
 #include <openr/common/NetworkUtil.h>
@@ -81,6 +83,23 @@ validateConfig(const thrift::ScaleTestConfig& cfg) {
   }
 }
 
+thrift::LinkRef
+nodePair(const std::string& a, const std::string& b) {
+  thrift::LinkRef ref;
+  ref.localNode() = a;
+  ref.remoteNode() = b;
+  return ref;
+}
+
+void
+requireLinkInterface(const thrift::LinkRef& ref) {
+  if (!ref.localIfName().has_value() && !ref.remoteIfName().has_value()) {
+    thrift::UnknownAdjacencyError error;
+    error.message() = "An exact link requires an endpoint interface";
+    throw error;
+  }
+}
+
 /*
  * Validates the runtime config then builds the topology via the
  * createScaleTopology seam (implementation selected per build).
@@ -98,53 +117,6 @@ validateAndBuildTopology(const thrift::ScaleTestConfig& cfg) {
     topo = TopologyGenerator::replicateAcrossAreas(topo, *areas);
   }
   return topo;
-}
-
-/*
- * Returns true iff `topology_` has a router named `a` with an
- * adjacency to `b`. Used to validate downLink/upLink arguments.
- */
-bool
-hasAdjacency(const Topology& topo, const std::string& a, const std::string& b) {
-  auto it = topo.routers.find(a);
-  if (it == topo.routers.end()) {
-    return false;
-  }
-  for (const auto& adj : it->second.adjacencies) {
-    if (adj.remoteRouterName == b) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/*
- * Links are undirected; sort the endpoint pair so (a,b) and (b,a) hash to
- * the same key in downedLinks_.
- */
-std::pair<std::string, std::string>
-normalizeLinkKey(const std::string& a, const std::string& b) {
-  return a < b ? std::make_pair(a, b) : std::make_pair(b, a);
-}
-
-/*
- * Neighbors of `name` whose incident link is currently in `downedLinks`. Used
- * to rebuild name's adj DB with ALL still-downed incident links omitted, so an
- * endpoint with multiple operator-downed links stays symmetric with its peers.
- */
-std::set<std::string>
-downedNeighborsOf(
-    const std::set<std::pair<std::string, std::string>>& downedLinks,
-    const std::string& name) {
-  std::set<std::string> result;
-  for (const auto& [x, y] : downedLinks) {
-    if (x == name) {
-      result.insert(y);
-    } else if (y == name) {
-      result.insert(x);
-    }
-  }
-  return result;
 }
 
 } // namespace
@@ -782,36 +754,11 @@ Session::downNode(const std::string& name) {
   }
   XLOGF(INFO, "[CMD] KvStore: removed adj:{}", name);
 
-  /*
-   * Update adj DBs of all neighbors of the downed node to drop their
-   * adjacency to it. In reality, those neighbors would detect the link
-   * failure and update their own adj DBs.
-   */
-  KeyValsByArea keyValsByArea;
-  for (const auto& adj : downedRouter.adjacencies) {
-    if (topology_.routers.count(adj.remoteRouterName) == 0) {
-      continue;
-    }
-    if (adj.remoteRouterName == dutNodeName_) {
-      continue; // we don't manage the DUT's adj DB
-    }
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    /*
-     * Drop this neighbor's adjacency to the downed node AND keep any of its
-     * OTHER operator-downed links omitted — otherwise rebuilding it here would
-     * silently resurrect those links.
-     */
-    auto omit = downedNeighborsOf(downedLinks_, adj.remoteRouterName);
-    omit.insert(name);
-    const auto& neighbor = topology_.getRouter(adj.remoteRouterName);
-    auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        neighbor, topology_, omit, v);
-    keyValsByArea[neighbor.area].emplace(std::move(key), std::move(value));
-  }
+  downedNodes_.insert(name);
+  const auto keyValsByArea =
+      buildAdjacencyKeyVals(activeNeighbors(downedRouter));
   propagateKeyVals(keyValsByArea);
   injectKeyVals(keyValsByArea);
-
-  downedNodes_.insert(name);
   XLOGF(INFO, "[CMD] {} is now DOWN", name);
 }
 
@@ -843,290 +790,275 @@ Session::upNode(const std::string& name) {
     XLOGF(INFO, "[CMD] Spark: recovered neighbor {}", name);
   }
 
-  /*
-   * Operator downLink() intent persists across the node flap: any link still in
-   * downedLinks_ that is incident on this node must remain DOWN after the node
-   * is restored. Restore the node's adj DB with those still-downed neighbors
-   * omitted, and for each such neighbor restore its adj DB with this node
-   * omitted; neighbors whose link is up get a full restore.
-   */
-  const std::set<std::string> stillDownNeighbors =
-      downedNeighborsOf(downedLinks_, name);
-
-  const auto& recoveredRouter = topology_.getRouter(name);
-  KeyValsByArea keyValsByArea;
-  {
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    auto [key, value] = stillDownNeighbors.empty()
-        ? KvStoreDataBuilder::buildAdjKeyValue(recoveredRouter, topology_, v)
-        : KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-              recoveredRouter, topology_, stillDownNeighbors, v);
-    keyValsByArea[recoveredRouter.area].emplace(
-        std::move(key), std::move(value));
-  }
-  XLOGF(INFO, "[CMD] KvStore: restored adj:{}", name);
-
-  /*
-   * Restore adj DBs of all neighbors to include the recovered node, while
-   * keeping every neighbor's own still-downed links omitted (including the link
-   * back to `name` if it is itself still operator-downed).
-   */
-  for (const auto& adj : recoveredRouter.adjacencies) {
-    if (topology_.routers.count(adj.remoteRouterName) == 0) {
-      continue;
-    }
-    if (adj.remoteRouterName == dutNodeName_) {
-      continue; // we don't manage the DUT's adj DB
-    }
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    /*
-     * Rebuild this neighbor omitting ALL of ITS still-downed links (this set
-     * already includes `name` when the link to it remains down). Using only the
-     * link to `name` would silently resurrect the neighbor's other downed
-     * links.
-     */
-    const auto& neighbor = topology_.getRouter(adj.remoteRouterName);
-    auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        neighbor,
-        topology_,
-        downedNeighborsOf(downedLinks_, adj.remoteRouterName),
-        v);
-    keyValsByArea[neighbor.area].emplace(std::move(key), std::move(value));
-  }
+  downedNodes_.erase(name);
+  auto nodes = activeNeighbors(topology_.getRouter(name));
+  nodes.insert(name);
+  const auto keyValsByArea = buildAdjacencyKeyVals(nodes);
   propagateKeyVals(keyValsByArea);
   injectKeyVals(keyValsByArea);
-
-  /*
-   * downedLinks_ entries incident on this node are intentionally NOT cleared:
-   * operator link-down intent persists across the node flap (the links above
-   * were rebuilt as still-down). Only the node itself is marked up.
-   */
-  downedNodes_.erase(name);
   XLOGF(INFO, "[CMD] {} is now UP", name);
+}
+
+Session::LinkKey
+Session::makeLinkKey(LinkEndpoint local, LinkEndpoint remote) {
+  if (remote < local) {
+    std::swap(local, remote);
+  }
+  return {std::move(local), std::move(remote)};
+}
+
+thrift::LinkRef
+Session::linkRef(const LinkKey& key, bool includeInterfaces) {
+  const auto& [local, remote] = key;
+  auto ref = nodePair(local.node, remote.node);
+  if (includeInterfaces) {
+    ref.localIfName() = local.ifName;
+    ref.remoteIfName() = remote.ifName;
+  }
+  return ref;
+}
+
+std::set<Session::LinkKey>
+Session::resolveLinks(const thrift::LinkRef& ref) const {
+  const auto& a = *ref.localNode();
+  const auto& b = *ref.remoteNode();
+
+  for (const auto* node : {&a, &b}) {
+    if (*node == dutNodeName_ || !topology_.routers.contains(*node)) {
+      thrift::UnknownNodeError error;
+      error.message() = fmt::format("Unknown synthetic node: {}", *node);
+      throw error;
+    }
+  }
+
+  const auto& local = topology_.getRouter(a);
+  const auto& remote = topology_.getRouter(b);
+  std::set<LinkKey> resolved;
+  for (const auto& adjacency : local.adjacencies) {
+    if (adjacency.remoteRouterName != b ||
+        (ref.localIfName().has_value() &&
+         *ref.localIfName() != adjacency.localIfName) ||
+        (ref.remoteIfName().has_value() &&
+         *ref.remoteIfName() != adjacency.remoteIfName)) {
+      continue;
+    }
+    const auto reciprocal = std::any_of(
+        remote.adjacencies.begin(),
+        remote.adjacencies.end(),
+        [&](const auto& candidate) {
+          return candidate.remoteRouterName == a &&
+              candidate.localIfName == adjacency.remoteIfName &&
+              candidate.remoteIfName == adjacency.localIfName;
+        });
+    if (!reciprocal) {
+      thrift::UnknownAdjacencyError error;
+      error.message() = fmt::format(
+          "Missing reverse adjacency for {}:{} to {}:{}",
+          a,
+          adjacency.localIfName,
+          b,
+          adjacency.remoteIfName);
+      throw error;
+    }
+    resolved.insert(
+        makeLinkKey({a, adjacency.localIfName}, {b, adjacency.remoteIfName}));
+  }
+
+  const bool hasInterfaceSelector =
+      ref.localIfName().has_value() || ref.remoteIfName().has_value();
+  if (resolved.empty() || (hasInterfaceSelector && resolved.size() != 1)) {
+    thrift::UnknownAdjacencyError error;
+    error.message() = fmt::format("Cannot resolve link from {} to {}", a, b);
+    throw error;
+  }
+  return resolved;
+}
+
+std::set<Session::LinkKey>
+Session::resolveLinkChanges(
+    const std::vector<thrift::LinkRef>& refs, bool up) const {
+  std::set<LinkKey> changes;
+  for (const auto& ref : refs) {
+    const auto links = resolveLinks(ref);
+    if (downedNodes_.contains(*ref.localNode()) ||
+        downedNodes_.contains(*ref.remoteNode())) {
+      thrift::UnknownAdjacencyError error;
+      error.message() = "Both link endpoints must be up";
+      throw error;
+    }
+
+    const auto initialSize = changes.size();
+    for (const auto& link : links) {
+      if (downedLinks_.contains(link) == up && !changes.insert(link).second) {
+        thrift::UnknownAdjacencyError error;
+        error.message() = "Duplicate link in request";
+        throw error;
+      }
+    }
+    if (changes.size() == initialSize) {
+      thrift::UnknownAdjacencyError error;
+      error.message() = up ? "Link is already up" : "Link is already down";
+      throw error;
+    }
+  }
+  return changes;
+}
+
+void
+Session::setDownedLinks(const std::set<LinkKey>& links, bool down) {
+  for (const auto& link : links) {
+    if (down) {
+      downedLinks_.insert(link);
+    } else {
+      downedLinks_.erase(link);
+    }
+  }
+}
+
+void
+Session::setLinks(const std::vector<thrift::LinkRef>& refs, bool up) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  const auto links = resolveLinkChanges(refs, up);
+  if (links.empty()) {
+    return;
+  }
+
+  std::set<std::string> endpoints;
+  for (const auto& [a, b] : links) {
+    endpoints.insert(a.node);
+    endpoints.insert(b.node);
+  }
+
+  setDownedLinks(links, !up);
+  try {
+    publishAdjacencyChanges(endpoints, up ? "upLinks" : "downLinks");
+  } catch (...) {
+    setDownedLinks(links, up);
+    restoreAdjacencyChanges(endpoints);
+    throw;
+  }
+  XLOGF(INFO, "[CMD] {} links now {}", links.size(), up ? "UP" : "DOWN");
 }
 
 void
 Session::downLink(const std::string& a, const std::string& b) {
-  std::lock_guard<std::mutex> g(mutationMutex_);
-
-  if (a == dutNodeName_ || b == dutNodeName_) {
-    thrift::UnknownNodeError e;
-    e.message() = "cannot manipulate links to the DUT directly";
-    throw e;
-  }
-  /*
-   * Drive validation from topology_ — the canonical, never-mutated
-   * source of truth. Unknown endpoint nodes throw UnknownNodeError; missing
-   * adjacency or already-down state throws UnknownAdjacencyError.
-   */
-  if (topology_.routers.count(a) == 0) {
-    thrift::UnknownNodeError e;
-    e.message() = fmt::format("Unknown node: {}", a);
-    throw e;
-  }
-  if (topology_.routers.count(b) == 0) {
-    thrift::UnknownNodeError e;
-    e.message() = fmt::format("Unknown node: {}", b);
-    throw e;
-  }
-  if (!hasAdjacency(topology_, a, b)) {
-    thrift::UnknownAdjacencyError e;
-    e.message() = fmt::format("No adjacency between {} and {}", a, b);
-    throw e;
-  }
-  if (downedNodes_.count(a) || downedNodes_.count(b)) {
-    thrift::UnknownAdjacencyError e;
-    e.message() =
-        fmt::format("endpoint already down ({} or {} in downedNodes_)", a, b);
-    throw e;
-  }
-  const auto link = normalizeLinkKey(a, b);
-  if (downedLinks_.count(link)) {
-    thrift::UnknownAdjacencyError e;
-    e.message() = fmt::format("link {}<->{} already down", a, b);
-    throw e;
-  }
-
-  /*
-   * Record in downedLinks_ BEFORE building the keys so each endpoint's adj DB
-   * omits ALL of its still-downed incident links (not just this one) — keeping
-   * both sides symmetric when an endpoint already has other operator-downed
-   * links. Also lets dtor / external observers see the in-flight state.
-   */
-  downedLinks_.insert(link);
-
-  /*
-   * One cmdVersion bump per key for monotonicity in the DUT's KvStore. Note:
-   * fetch_add returns the prior value; +1 gives the post-increment value,
-   * matching the monotonic semantics used by downNode/upNode.
-   */
-  const auto& routerA = topology_.getRouter(a);
-  const auto& routerB = topology_.getRouter(b);
-  const int64_t vA = cmdVersion_.fetch_add(1) + 1;
-  const int64_t vB = cmdVersion_.fetch_add(1) + 1;
-  auto keyA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      routerA, topology_, downedNeighborsOf(downedLinks_, a), vA);
-  auto keyB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      routerB, topology_, downedNeighborsOf(downedLinks_, b), vB);
-
-  try {
-    KeyValsByArea keyValsByArea;
-    keyValsByArea[routerA.area].emplace(
-        std::move(keyA.first), std::move(keyA.second));
-    keyValsByArea[routerB.area].emplace(
-        std::move(keyB.first), std::move(keyB.second));
-    injectAllOrThrow(keyValsByArea, "downLink");
-    propagateKeyVals(keyValsByArea);
-    XLOGF(INFO, "[CMD] Link {}<->{} is now DOWN", a, b);
-  } catch (...) {
-    /*
-     * Best-effort rollback to BOTH sinks: re-push the full adj keys for both
-     * endpoints to the DUT and the fake KvStore, and drop the in-memory
-     * record. If the rollback push also fails, swallow — stopTest+startTest
-     * provides a clean reset.
-     */
-    downedLinks_.erase(link);
-    try {
-      /*
-       * Rebuild with each endpoint's REMAINING still-downed links preserved
-       * (downedNeighborsOf now excludes the just-erased link), so a failed
-       * downLink does not clobber other operator-downed links on a or b.
-       */
-      const int64_t rvA = cmdVersion_.fetch_add(1) + 1;
-      const int64_t rvB = cmdVersion_.fetch_add(1) + 1;
-      auto rollbackA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          routerA, topology_, downedNeighborsOf(downedLinks_, a), rvA);
-      auto rollbackB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          routerB, topology_, downedNeighborsOf(downedLinks_, b), rvB);
-      KeyValsByArea rollback;
-      rollback[routerA.area].emplace(
-          std::move(rollbackA.first), std::move(rollbackA.second));
-      rollback[routerB.area].emplace(
-          std::move(rollbackB.first), std::move(rollbackB.second));
-      injectKeyVals(rollback);
-      propagateKeyVals(rollback);
-    } catch (...) {
-      // Swallow rollback failures.
-    }
-    throw;
-  }
+  downLinks({nodePair(a, b)});
 }
 
 void
 Session::upLink(const std::string& a, const std::string& b) {
-  std::lock_guard<std::mutex> g(mutationMutex_);
+  upLinks({nodePair(a, b)});
+}
 
-  if (a == dutNodeName_ || b == dutNodeName_) {
-    thrift::UnknownNodeError e;
-    e.message() = "cannot manipulate links to the DUT directly";
-    throw e;
+void
+Session::setLinkState(const thrift::LinkRef& link, bool up) {
+  requireLinkInterface(link);
+  setLinks({link}, up);
+}
+
+void
+Session::flapLinkRef(const thrift::LinkRef& link, int cycles, int intervalMs) {
+  requireLinkInterface(link);
+  flapLinks({link}, cycles, intervalMs);
+}
+
+void
+Session::setLinkMetric(const thrift::LinkRef& ref, int32_t metric) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  const auto links = resolveLinks(ref);
+  if (links.size() != 1 || metric <= 0) {
+    thrift::UnknownAdjacencyError error;
+    error.message() = "Link metric requires one link and a positive value";
+    throw error;
   }
-  if (topology_.routers.count(a) == 0) {
-    thrift::UnknownNodeError e;
-    e.message() = fmt::format("Unknown node: {}", a);
-    throw e;
-  }
-  if (topology_.routers.count(b) == 0) {
-    thrift::UnknownNodeError e;
-    e.message() = fmt::format("Unknown node: {}", b);
-    throw e;
-  }
-  if (!hasAdjacency(topology_, a, b)) {
-    thrift::UnknownAdjacencyError e;
-    e.message() = fmt::format("No adjacency between {} and {}", a, b);
-    throw e;
-  }
-  if (downedNodes_.count(a) || downedNodes_.count(b)) {
-    thrift::UnknownAdjacencyError e;
-    e.message() = fmt::format(
-        "endpoint is down ({} or {}); upNode first before upLink", a, b);
-    throw e;
-  }
-  const auto link = normalizeLinkKey(a, b);
-  if (!downedLinks_.count(link)) {
-    thrift::UnknownAdjacencyError e;
-    e.message() = fmt::format("link {}<->{} is not down", a, b);
-    throw e;
+  const auto& link = *links.begin();
+  const auto& [a, b] = link;
+  const auto direction = a.node == *ref.localNode() ? link : LinkKey{b, a};
+  std::optional<int32_t> previous;
+  const auto [it, inserted] = linkMetrics_.try_emplace(direction, metric);
+  if (!inserted) {
+    previous = std::exchange(it->second, metric);
   }
 
-  /*
-   * Rebuild both endpoints' adj keys restoring the a<->b edge, but keeping any
-   * OTHER still-downed links incident on a or b omitted (so bringing one link
-   * up doesn't silently resurrect the endpoint's other operator-downed links).
-   * downedNeighborsOf still includes the link being brought up, so exclude it.
-   */
-  auto aStillDown = downedNeighborsOf(downedLinks_, a);
-  aStillDown.erase(b);
-  auto bStillDown = downedNeighborsOf(downedLinks_, b);
-  bStillDown.erase(a);
+  if (downedNodes_.contains(a.node) || downedNodes_.contains(b.node) ||
+      downedLinks_.contains(link)) {
+    return;
+  }
 
-  /*
-   * One cmdVersion bump per key for monotonicity in the DUT's KvStore. Note:
-   * fetch_add returns the prior value; +1 gives the post-increment value,
-   * matching the monotonic semantics used by downNode/upNode.
-   */
-  const auto& routerA = topology_.getRouter(a);
-  const auto& routerB = topology_.getRouter(b);
-  const int64_t vA = cmdVersion_.fetch_add(1) + 1;
-  const int64_t vB = cmdVersion_.fetch_add(1) + 1;
-  auto keyA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      routerA, topology_, aStillDown, vA);
-  auto keyB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-      routerB, topology_, bStillDown, vB);
-
+  const std::set<std::string> nodes{direction.first.node};
   try {
-    KeyValsByArea keyValsByArea;
-    keyValsByArea[routerA.area].emplace(
-        std::move(keyA.first), std::move(keyA.second));
-    keyValsByArea[routerB.area].emplace(
-        std::move(keyB.first), std::move(keyB.second));
-    injectAllOrThrow(keyValsByArea, "upLink");
-    propagateKeyVals(keyValsByArea);
-    // Erase from downedLinks_ only after a successful push.
-    downedLinks_.erase(link);
-    XLOGF(INFO, "[CMD] Link {}<->{} is now UP", a, b);
+    publishAdjacencyChanges(nodes, "setLinkMetric");
   } catch (...) {
-    /*
-     * Best-effort rollback to a CONSISTENT down state. The link stays recorded
-     * as down (downedLinks_ was NOT erased), so a partial write that brought
-     * one endpoint up would leave the DUT half-restored and unreconcilable with
-     * the session view. Re-assert the link-down adj keys on BOTH endpoints to
-     * both sinks (downedNeighborsOf still includes the peer, since the link is
-     * still recorded down). Symmetric with downLink's rollback; swallow
-     * rollback failures — stopTest+startTest provides a clean reset.
-     */
-    try {
-      const int64_t rvA = cmdVersion_.fetch_add(1) + 1;
-      const int64_t rvB = cmdVersion_.fetch_add(1) + 1;
-      auto downA = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          routerA, topology_, downedNeighborsOf(downedLinks_, a), rvA);
-      auto downB = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-          routerB, topology_, downedNeighborsOf(downedLinks_, b), rvB);
-      KeyValsByArea rollback;
-      rollback[routerA.area].emplace(
-          std::move(downA.first), std::move(downA.second));
-      rollback[routerB.area].emplace(
-          std::move(downB.first), std::move(downB.second));
-      injectKeyVals(rollback);
-      propagateKeyVals(rollback);
-    } catch (...) {
-      // Swallow rollback failures.
+    if (previous) {
+      it->second = *previous;
+    } else {
+      linkMetrics_.erase(it);
     }
+    restoreAdjacencyChanges(nodes);
     throw;
   }
 }
 
 std::set<std::string>
-Session::omitSetFor(const std::string& node) const {
-  // Operator-downed links incident on `node` ...
-  std::set<std::string> omit = downedNeighborsOf(downedLinks_, node);
-  // ... plus any adjacent node that is itself currently downed.
-  for (const auto& adj : topology_.getRouter(node).adjacencies) {
-    if (downedNodes_.count(adj.remoteRouterName)) {
-      omit.insert(adj.remoteRouterName);
+Session::activeNeighbors(const VirtualRouter& router) const {
+  std::set<std::string> result;
+  for (const auto& adj : router.adjacencies) {
+    const auto& neighbor = adj.remoteRouterName;
+    if (neighbor != dutNodeName_ && topology_.routers.contains(neighbor) &&
+        !downedNodes_.contains(neighbor)) {
+      result.insert(neighbor);
     }
   }
-  return omit;
+  return result;
+}
+
+Session::KeyValsByArea
+Session::buildAdjacencyKeyVals(const std::set<std::string>& nodes) {
+  KeyValsByArea keyValsByArea;
+  for (const auto& node : nodes) {
+    const auto& router = topology_.getRouter(node);
+    auto database =
+        KvStoreThriftInjector::buildAdjacencyDatabase(router, topology_);
+    std::erase_if(*database.adjacencies(), [&](const auto& adjacency) {
+      return downedNodes_.contains(*adjacency.otherNodeName()) ||
+          downedLinks_.contains(makeLinkKey(
+              {node, *adjacency.ifName()},
+              {*adjacency.otherNodeName(), *adjacency.otherIfName()}));
+    });
+    for (auto& adjacency : *database.adjacencies()) {
+      const LinkKey direction{
+          {node, *adjacency.ifName()},
+          {*adjacency.otherNodeName(), *adjacency.otherIfName()}};
+      if (const auto metric = linkMetrics_.find(direction);
+          metric != linkMetrics_.end()) {
+        adjacency.metric() = metric->second;
+      }
+    }
+    const int64_t version = cmdVersion_.fetch_add(1) + 1;
+    auto [key, value] =
+        KvStoreThriftInjector::createAdjKeyValue(database, version);
+    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
+  }
+  return keyValsByArea;
+}
+
+void
+Session::publishAdjacencyChanges(
+    const std::set<std::string>& nodes, const char* op) {
+  const auto keyValsByArea = buildAdjacencyKeyVals(nodes);
+  injectAllOrThrow(keyValsByArea, op);
+  propagateKeyVals(keyValsByArea);
+}
+
+void
+Session::restoreAdjacencyChanges(const std::set<std::string>& nodes) {
+  try {
+    const auto rollback = buildAdjacencyKeyVals(nodes);
+    injectKeyVals(rollback);
+    propagateKeyVals(rollback);
+  } catch (...) {
+    XLOG(ERR, "Failed to restore synthetic adjacencies");
+  }
 }
 
 void
@@ -1200,8 +1132,7 @@ Session::downNodes(const std::vector<std::string>& names) {
   }
 
   /*
-   * Apply the new downed state BEFORE rebuilding so omitSetFor() reflects the
-   * final set (a neighbor adjacent to several downed nodes omits all of them).
+   * Apply the new downed state before rebuilding the remaining adjacencies.
    */
   for (const auto& name : batch) {
     downedNodes_.insert(name);
@@ -1238,14 +1169,7 @@ Session::downNodes(const std::vector<std::string>& names) {
       affected.insert(nbr);
     }
   }
-  KeyValsByArea keyValsByArea;
-  for (const auto& nbr : affected) {
-    const auto& router = topology_.getRouter(nbr);
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        router, topology_, omitSetFor(nbr), v);
-    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
-  }
+  const auto keyValsByArea = buildAdjacencyKeyVals(affected);
   propagateKeyVals(keyValsByArea);
   injectAllOrThrow(keyValsByArea, "downNodes");
   XLOGF(
@@ -1283,8 +1207,7 @@ Session::upNodes(const std::vector<std::string>& names) {
   }
 
   /*
-   * Restore state first so omitSetFor() no longer omits these nodes. Operator
-   * downLink intent persists: links still in downedLinks_ stay omitted below.
+   * Restore the nodes before rebuilding. Links in downedLinks_ stay down.
    */
   for (const auto& name : batch) {
     downedNodes_.erase(name);
@@ -1309,17 +1232,7 @@ Session::upNodes(const std::vector<std::string>& names) {
       toBuild.insert(nbr);
     }
   }
-  KeyValsByArea keyValsByArea;
-  for (const auto& node : toBuild) {
-    const auto& router = topology_.getRouter(node);
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    auto omit = omitSetFor(node);
-    auto [key, value] = omit.empty()
-        ? KvStoreDataBuilder::buildAdjKeyValue(router, topology_, v)
-        : KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-              router, topology_, omit, v);
-    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
-  }
+  const auto keyValsByArea = buildAdjacencyKeyVals(toBuild);
   propagateKeyVals(keyValsByArea);
   injectAllOrThrow(keyValsByArea, "upNodes");
   XLOGF(
@@ -1331,149 +1244,12 @@ Session::upNodes(const std::vector<std::string>& names) {
 
 void
 Session::downLinks(const std::vector<thrift::LinkRef>& links) {
-  std::lock_guard<std::mutex> g(mutationMutex_);
-
-  std::set<std::pair<std::string, std::string>> batch;
-  std::set<std::string> endpoints;
-  for (const auto& link : links) {
-    const auto& a = *link.localNode();
-    const auto& b = *link.remoteNode();
-    if (a == dutNodeName_ || b == dutNodeName_) {
-      thrift::UnknownNodeError e;
-      e.message() = "cannot manipulate links to the DUT directly";
-      throw e;
-    }
-    if (topology_.routers.count(a) == 0) {
-      thrift::UnknownNodeError e;
-      e.message() = fmt::format("Unknown node: {}", a);
-      throw e;
-    }
-    if (topology_.routers.count(b) == 0) {
-      thrift::UnknownNodeError e;
-      e.message() = fmt::format("Unknown node: {}", b);
-      throw e;
-    }
-    if (!hasAdjacency(topology_, a, b)) {
-      thrift::UnknownAdjacencyError e;
-      e.message() = fmt::format("No adjacency between {} and {}", a, b);
-      throw e;
-    }
-    if (downedNodes_.count(a) || downedNodes_.count(b)) {
-      thrift::UnknownAdjacencyError e;
-      e.message() = fmt::format("endpoint already down ({} or {})", a, b);
-      throw e;
-    }
-    const auto key = normalizeLinkKey(a, b);
-    if (downedLinks_.count(key) || !batch.insert(key).second) {
-      thrift::UnknownAdjacencyError e;
-      e.message() = fmt::format("link {}<->{} already down / duplicated", a, b);
-      throw e;
-    }
-    endpoints.insert(a);
-    endpoints.insert(b);
-  }
-  if (batch.empty()) {
-    return;
-  }
-
-  for (const auto& link : batch) {
-    downedLinks_.insert(link);
-  }
-  /*
-   * Endpoints are all up (validated), so each gets rebuilt once against the
-   * final downed-link state and injected as a single wave.
-   */
-  KeyValsByArea keyValsByArea;
-  for (const auto& node : endpoints) {
-    const auto& router = topology_.getRouter(node);
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    auto [key, value] = KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-        router, topology_, omitSetFor(node), v);
-    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
-  }
-  propagateKeyVals(keyValsByArea);
-  injectAllOrThrow(keyValsByArea, "downLinks");
-  XLOGF(
-      INFO,
-      "[CMD] {} links now DOWN ({} adj DBs updated)",
-      batch.size(),
-      endpoints.size());
+  setLinks(links, /*up=*/false);
 }
 
 void
 Session::upLinks(const std::vector<thrift::LinkRef>& links) {
-  std::lock_guard<std::mutex> g(mutationMutex_);
-
-  std::set<std::pair<std::string, std::string>> batch;
-  std::set<std::string> endpoints;
-  for (const auto& link : links) {
-    const auto& a = *link.localNode();
-    const auto& b = *link.remoteNode();
-    if (a == dutNodeName_ || b == dutNodeName_) {
-      thrift::UnknownNodeError e;
-      e.message() = "cannot manipulate links to the DUT directly";
-      throw e;
-    }
-    if (topology_.routers.count(a) == 0) {
-      thrift::UnknownNodeError e;
-      e.message() = fmt::format("Unknown node: {}", a);
-      throw e;
-    }
-    if (topology_.routers.count(b) == 0) {
-      thrift::UnknownNodeError e;
-      e.message() = fmt::format("Unknown node: {}", b);
-      throw e;
-    }
-    // Mirror singular upLink: a downed-node endpoint must be brought up first.
-    if (downedNodes_.count(a) || downedNodes_.count(b)) {
-      thrift::UnknownAdjacencyError e;
-      e.message() = fmt::format(
-          "endpoint is down ({} or {}); upNode first before upLink", a, b);
-      throw e;
-    }
-    const auto key = normalizeLinkKey(a, b);
-    if (!downedLinks_.count(key)) {
-      thrift::UnknownAdjacencyError e;
-      e.message() = fmt::format("link {}<->{} is not down", a, b);
-      throw e;
-    }
-    if (!batch.insert(key).second) {
-      thrift::UnknownAdjacencyError e;
-      e.message() = fmt::format("duplicate link {}<->{} in request", a, b);
-      throw e;
-    }
-    endpoints.insert(a);
-    endpoints.insert(b);
-  }
-  if (batch.empty()) {
-    return;
-  }
-
-  for (const auto& link : batch) {
-    downedLinks_.erase(link);
-  }
-  /*
-   * All endpoints are up; rebuild each once against the post-restore state
-   * (other still-downed links/nodes incident on an endpoint stay omitted).
-   */
-  KeyValsByArea keyValsByArea;
-  for (const auto& node : endpoints) {
-    const auto& router = topology_.getRouter(node);
-    const int64_t v = cmdVersion_.fetch_add(1) + 1;
-    auto omit = omitSetFor(node);
-    auto [key, value] = omit.empty()
-        ? KvStoreDataBuilder::buildAdjKeyValue(router, topology_, v)
-        : KvStoreDataBuilder::buildAdjKeyValueWithLinksDown(
-              router, topology_, omit, v);
-    keyValsByArea[router.area].emplace(std::move(key), std::move(value));
-  }
-  propagateKeyVals(keyValsByArea);
-  injectAllOrThrow(keyValsByArea, "upLinks");
-  XLOGF(
-      INFO,
-      "[CMD] {} links now UP ({} adj DBs updated)",
-      batch.size(),
-      endpoints.size());
+  setLinks(links, /*up=*/true);
 }
 
 void
@@ -1485,12 +1261,7 @@ Session::setFlapDoneCallbackForTest(std::function<void()> cb) {
 void
 Session::flapLink(
     const std::string& a, const std::string& b, int cycles, int intervalMs) {
-  thrift::LinkRef l;
-  l.localNode() = a;
-  l.remoteNode() = b;
-  std::vector<thrift::LinkRef> links;
-  links.push_back(std::move(l));
-  flapLinks(links, cycles, intervalMs);
+  flapLinks({nodePair(a, b)}, cycles, intervalMs);
 }
 
 void
@@ -1500,49 +1271,13 @@ Session::flapLinks(
     return; // nothing to do
   }
 
-  /*
-   * Validate the whole set synchronously (same preconditions as downLinks) so
-   * the CALLER gets immediate feedback — the background worker re-validates
-   * each cycle but can only log, not throw back to the RPC.
-   */
+  // Resolve the exact links before scheduling. A node-pair flap must restore
+  // only the links it took down.
+  std::vector<thrift::LinkRef> selected;
   {
-    std::lock_guard<std::mutex> g(mutationMutex_);
-    std::set<std::pair<std::string, std::string>> seen;
-    for (const auto& link : links) {
-      const auto& a = *link.localNode();
-      const auto& b = *link.remoteNode();
-      if (a == dutNodeName_ || b == dutNodeName_) {
-        thrift::UnknownNodeError e;
-        e.message() = "cannot manipulate links to the DUT directly";
-        throw e;
-      }
-      if (topology_.routers.count(a) == 0) {
-        thrift::UnknownNodeError e;
-        e.message() = fmt::format("Unknown node: {}", a);
-        throw e;
-      }
-      if (topology_.routers.count(b) == 0) {
-        thrift::UnknownNodeError e;
-        e.message() = fmt::format("Unknown node: {}", b);
-        throw e;
-      }
-      if (!hasAdjacency(topology_, a, b)) {
-        thrift::UnknownAdjacencyError e;
-        e.message() = fmt::format("No adjacency between {} and {}", a, b);
-        throw e;
-      }
-      if (downedNodes_.count(a) || downedNodes_.count(b)) {
-        thrift::UnknownAdjacencyError e;
-        e.message() = fmt::format("endpoint already down ({} or {})", a, b);
-        throw e;
-      }
-      const auto key = normalizeLinkKey(a, b);
-      if (downedLinks_.count(key) || !seen.insert(key).second) {
-        thrift::UnknownAdjacencyError e;
-        e.message() =
-            fmt::format("link {}<->{} already down / duplicated", a, b);
-        throw e;
-      }
+    std::lock_guard<std::mutex> lock(mutationMutex_);
+    for (const auto& link : resolveLinkChanges(links, /*up=*/false)) {
+      selected.push_back(linkRef(link, /*includeInterfaces=*/true));
     }
   }
 
@@ -1566,7 +1301,8 @@ Session::flapLinks(
    * downLinks/upLinks (a flap is bidirectional). Exceptions (e.g. a racing
    * operator op) abort THIS flap only — they must not escape the task.
    */
-  flapExecutor_->add([this, links, cycles, wait]() {
+  const auto linkCount = selected.size();
+  flapExecutor_->add([this, links = std::move(selected), cycles, wait]() {
     try {
       for (int i = 0; i < cycles; ++i) {
         {
@@ -1611,7 +1347,7 @@ Session::flapLinks(
   XLOGF(
       INFO,
       "[CMD] flap started: {} links x{} cycles @ {}ms",
-      links.size(),
+      linkCount,
       cycles,
       wait.count());
 }
@@ -1625,18 +1361,30 @@ Session::getStatus() const {
   for (const auto& n : downedNodes_) {
     s.downedNodes()->push_back(n);
   }
-  for (const auto& [a, b] : downedLinks_) {
-    /*
-     * Per the TestStatus contract, links subsumed by a downed node are reported
-     * via downedNodes, not duplicated here.
-     */
-    if (downedNodes_.count(a) || downedNodes_.count(b)) {
-      continue;
+  std::map<std::pair<std::string, std::string>, std::vector<const LinkKey*>>
+      linksByNodes;
+  for (const auto& link : downedLinks_) {
+    const auto& [a, b] = link;
+    if (!downedNodes_.contains(a.node) && !downedNodes_.contains(b.node)) {
+      linksByNodes[{a.node, b.node}].push_back(&link);
     }
-    thrift::LinkRef lr;
-    lr.localNode() = a;
-    lr.remoteNode() = b;
-    s.downedLinks()->push_back(std::move(lr));
+  }
+  for (const auto& [nodes, links] : linksByNodes) {
+    const auto& [a, b] = nodes;
+    const auto& adjacencies = topology_.getRouter(a).adjacencies;
+    const bool hasUpLink = std::any_of(
+        adjacencies.begin(), adjacencies.end(), [&](const auto& adjacency) {
+          return adjacency.remoteRouterName == b &&
+              !downedLinks_.contains(makeLinkKey(
+                  {a, adjacency.localIfName}, {b, adjacency.remoteIfName}));
+        });
+    if (hasUpLink) {
+      for (const auto* link : links) {
+        s.downedLinks()->push_back(linkRef(*link, /*includeInterfaces=*/true));
+      }
+    } else {
+      s.downedLinks()->push_back(nodePair(a, b));
+    }
   }
   s.dutConnected() = injector_ && injector_->isConnected();
   s.elapsedSec() = std::chrono::duration_cast<std::chrono::seconds>(

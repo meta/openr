@@ -121,16 +121,21 @@ KvStoreThriftInjector::buildAdjacencyDatabase(
 std::pair<std::string, thrift::Value>
 KvStoreThriftInjector::createAdjKeyValue(
     const VirtualRouter& router, const Topology& topology, int64_t version) {
-  auto adjDb = buildAdjacencyDatabase(router, topology);
+  return createAdjKeyValue(buildAdjacencyDatabase(router, topology), version);
+}
 
+std::pair<std::string, thrift::Value>
+KvStoreThriftInjector::createAdjKeyValue(
+    const thrift::AdjacencyDatabase& adjDb, int64_t version) {
   apache::thrift::CompactSerializer serializer;
-  std::string key = fmt::format("adj:{}", router.nodeName);
+  const auto& node = *adjDb.thisNodeName();
+  std::string key = fmt::format("adj:{}", node);
 
   return std::make_pair(
       key,
       createThriftValue(
           version,
-          router.nodeName,
+          node,
           writeThriftObjStr(adjDb, serializer),
           Constants::kTtlInfinity,
           0,

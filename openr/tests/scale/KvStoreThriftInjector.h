@@ -218,6 +218,9 @@ class KvStoreThriftInjector {
       const Topology& topology,
       int64_t version = 1);
 
+  static std::pair<std::string, thrift::Value> createAdjKeyValue(
+      const thrift::AdjacencyDatabase& database, int64_t version);
+
   /*
    * Create KvStore key-value pairs for prefix databases.
    * Public for use by KvStoreDataBuilder.

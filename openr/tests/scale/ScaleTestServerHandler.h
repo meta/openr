@@ -57,6 +57,14 @@ class ScaleTestServerHandler
   void sync_upLink(
       std::unique_ptr<std::string> localNode,
       std::unique_ptr<std::string> remoteNode) override;
+  void sync_setLinkState(
+      std::unique_ptr<thrift::LinkRef> link, bool up) override;
+  void sync_flapLinkRef(
+      std::unique_ptr<thrift::LinkRef> link,
+      int32_t cycles,
+      int32_t intervalMs) override;
+  void sync_setLinkMetric(
+      std::unique_ptr<thrift::LinkRef> link, int32_t metric) override;
   void sync_downNodes(
       std::unique_ptr<std::vector<std::string>> nodeNames) override;
   void sync_upNodes(

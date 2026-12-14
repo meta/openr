@@ -69,6 +69,11 @@ struct ScaleTestConfig {
 struct LinkRef {
   1: string localNode;
   2: string remoteNode;
+  // Exact-link RPCs require either endpoint's interface. Both, when set, must
+  // identify the same link. Status includes interfaces for a partially down
+  // node pair. When all its links are down it returns the legacy node pair.
+  3: optional string localIfName;
+  4: optional string remoteIfName;
 }
 
 // One simulated Spark neighbor's status.
@@ -378,6 +383,27 @@ service ScaleTestServer {
     3: UnknownAdjacencyError unknownAdj,
   );
   void upLink(1: string localNode, 2: string remoteNode) throws (
+    1: NotRunningError notRunning,
+    2: UnknownNodeError unknown,
+    3: UnknownAdjacencyError unknownAdj,
+  );
+
+  // Change one exact bidirectional link. A distinct RPC lets older testers
+  // reject this operation without applying a node-pair change.
+  void setLinkState(1: LinkRef link, 2: bool up) throws (
+    1: NotRunningError notRunning,
+    2: UnknownNodeError unknown,
+    3: UnknownAdjacencyError unknownAdj,
+  );
+  void flapLinkRef(1: LinkRef link, 2: i32 cycles, 3: i32 intervalMs) throws (
+    1: NotRunningError notRunning,
+    2: UnknownNodeError unknown,
+    3: UnknownAdjacencyError unknownAdj,
+  );
+
+  // Change the metric advertised by the selected link's local endpoint.
+  // A node pair with parallel links requires an interface selector.
+  void setLinkMetric(1: LinkRef link, 2: i32 metric) throws (
     1: NotRunningError notRunning,
     2: UnknownNodeError unknown,
     3: UnknownAdjacencyError unknownAdj,

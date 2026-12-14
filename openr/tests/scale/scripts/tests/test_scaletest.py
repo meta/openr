@@ -9,7 +9,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
-from openr.tests.scale.scripts.scaletest import _build_config
+from openr.tests.scale.scripts.scaletest import _build_config, _link_ref, _parse_args
 
 
 def _base_doc() -> dict[str, Any]:
@@ -32,6 +32,18 @@ def _base_doc() -> dict[str, Any]:
             "enableFakeKvStore": False,
         },
     }
+
+
+class ExactLinkCommandTest(unittest.TestCase):
+    def test_exact_link_command_keeps_one_endpoint_selector(self) -> None:
+        args = _parse_args(
+            ["down-link", "leaf-0", "spine-0", "--local-interface", "eth2"]
+        )
+        ref = _link_ref(args.a, args.b, args)
+        self.assertEqual(ref.localNode, "leaf-0")
+        self.assertEqual(ref.remoteNode, "spine-0")
+        self.assertEqual(ref.localIfName, "eth2")
+        self.assertIsNone(ref.remoteIfName)
 
 
 class BuildConfigAreasTest(unittest.TestCase):
