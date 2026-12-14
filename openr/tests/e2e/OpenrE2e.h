@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,7 +29,9 @@ class Topology;
 
 class OpenrE2eLab final {
  public:
-  explicit OpenrE2eLab(std::string nodeName);
+  using ConfigCustomizer = std::function<void(thrift::OpenrConfig&)>;
+  explicit OpenrE2eLab(
+      std::string nodeName, ConfigCustomizer customizeConfig = {});
   explicit OpenrE2eLab(const Topology& topology);
   ~OpenrE2eLab();
 

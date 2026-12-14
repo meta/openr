@@ -38,7 +38,7 @@ using E2eCtrlClient = apache::thrift::Client<thrift::OpenrCtrl>;
 
 class OpenrE2eLab::Impl final {
  public:
-  explicit Impl(std::string nodeName);
+  explicit Impl(std::string nodeName, ConfigCustomizer customizeConfig = {});
   explicit Impl(const Topology& topology);
   ~Impl();
 
@@ -117,6 +117,7 @@ class OpenrE2eLab::Impl final {
   bool hasProgrammedPrefix(const folly::CIDRNetwork& prefix) const;
 
   std::string nodeName_;
+  ConfigCustomizer customizeConfig_;
   OpenrQueueBundle queues_;
   TestPlatform platform_;
   OpenrKvStoreService kvStoreService_;

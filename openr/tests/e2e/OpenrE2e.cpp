@@ -39,8 +39,9 @@ requireNodeName(std::string nodeName) {
 
 } // namespace
 
-OpenrE2eLab::Impl::Impl(std::string nodeName)
+OpenrE2eLab::Impl::Impl(std::string nodeName, ConfigCustomizer customizeConfig)
     : nodeName_{requireNodeName(std::move(nodeName))},
+      customizeConfig_{std::move(customizeConfig)},
       platform_{nodeName_, queues_.netlinkEvents},
       ioProvider_{std::make_shared<MockIoProvider>()} {}
 
@@ -84,8 +85,9 @@ OpenrE2eLab::Impl::reconnectControlClient() {
       apache::thrift::RocketClientChannel::newChannel(std::move(socket)));
 }
 
-OpenrE2eLab::OpenrE2eLab(std::string nodeName)
-    : impl_{std::make_unique<Impl>(std::move(nodeName))} {}
+OpenrE2eLab::OpenrE2eLab(std::string nodeName, ConfigCustomizer customizeConfig)
+    : impl_{std::make_unique<Impl>(
+          std::move(nodeName), std::move(customizeConfig))} {}
 
 OpenrE2eLab::~OpenrE2eLab() = default;
 
@@ -195,6 +197,9 @@ OpenrE2eLab::Impl::start() {
     }
     if (topology_ && topology_->node(nodeName_).customizeConfig) {
       topology_->node(nodeName_).customizeConfig(settings);
+    }
+    if (customizeConfig_) {
+      customizeConfig_(settings);
     }
     auto config = std::make_shared<Config>(std::move(settings));
     graph_ = std::make_unique<OpenrModuleGraph>(

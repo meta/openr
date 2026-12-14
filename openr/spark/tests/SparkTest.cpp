@@ -1784,6 +1784,7 @@ TEST_F(SparkFixture, FastInitTest) {
   auto node2 = createSpark(nodeName2, config2);
 
   {
+    const auto startTime = std::chrono::steady_clock::now();
     // start tracking interfaces
     node1->updateInterfaceDb({InterfaceInfo(
         iface1 /* ifName */,
@@ -1795,9 +1796,6 @@ TEST_F(SparkFixture, FastInitTest) {
         true /* isUp */,
         ifIndex2 /* ifIndex */,
         {ip2V4, ip2V6} /* networks */)});
-
-    // record current timestamp
-    const auto startTime = std::chrono::steady_clock::now();
 
     EXPECT_TRUE(node1->waitForEvents(NB_UP).has_value());
     ASSERT_TRUE(node1->getTotalNeighborCount() == 1);
@@ -1839,15 +1837,13 @@ TEST_F(SparkFixture, FastInitTest) {
   node2 = createSpark(nodeName2, config2);
 
   {
+    const auto startTime = std::chrono::steady_clock::now();
     // start tracking interfaces
     node2->updateInterfaceDb({InterfaceInfo(
         iface2 /* ifName */,
         true /* isUp */,
         ifIndex2 /* ifIndex */,
         {ip2V4, ip2V6} /* networks */)});
-
-    // record current timestamp
-    const auto startTime = std::chrono::steady_clock::now();
 
     EXPECT_TRUE(node2->waitForEvents(NB_UP).has_value());
 
