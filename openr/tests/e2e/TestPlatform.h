@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include <folly/IPAddress.h>
 #include <folly/io/async/AsyncServerSocket.h>
 #include <folly/io/async/EventBase.h>
 #include <folly/testing/TestUtil.h>
@@ -52,6 +53,8 @@ class TestPlatform final {
       std::size_t count, std::chrono::milliseconds timeout) const;
   void setFibServiceAvailable(bool isAvailable);
   void setFibServiceWriteHealthy(bool isHealthy);
+  void setFibServiceRejectedPrefixes(
+      const std::vector<folly::CIDRNetwork>& prefixes);
   void startFibServiceObservation();
   std::optional<MockNetlinkFibHandler::UnicastCall> awaitFibServiceCall(
       std::chrono::milliseconds timeout);

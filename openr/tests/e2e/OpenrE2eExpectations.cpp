@@ -126,9 +126,6 @@ OpenrE2eLab::Impl::awaitProgrammedRoute(
     const std::vector<std::string>& viaPeers,
     std::chrono::milliseconds timeout) {
   requireStarted();
-  if (viaPeers.empty()) {
-    throw std::invalid_argument("Programmed route requires a next-hop peer");
-  }
   std::set<NextHop> expected;
   for (const auto& name : viaPeers) {
     const auto& p = peer(name);
@@ -219,14 +216,31 @@ OpenrE2eLab::Impl::awaitFibServiceCall(std::chrono::milliseconds timeout) {
     return std::nullopt;
   }
   FibServiceCall observation{call->method, call->clientId, call->accepted, {}};
+  const auto prefixText = [](const thrift::IpPrefix& prefix) {
+    return folly::IPAddress::networkToString(toIPNetwork(prefix));
+  };
   observation.prefixes.reserve(call->routes.size() + call->prefixes.size());
   for (const auto& route : call->routes) {
-    observation.prefixes.push_back(
-        folly::IPAddress::networkToString(toIPNetwork(*route.dest())));
+    observation.prefixes.push_back(prefixText(*route.dest()));
   }
   for (const auto& prefix : call->prefixes) {
-    observation.prefixes.push_back(
-        folly::IPAddress::networkToString(toIPNetwork(prefix)));
+    observation.prefixes.push_back(prefixText(prefix));
+  }
+  for (const auto& prefix : call->failedAddPrefixes) {
+    observation.failedAddPrefixes.push_back(prefixText(prefix));
+  }
+  for (const auto& prefix : call->failedDeletePrefixes) {
+    observation.failedDeletePrefixes.push_back(prefixText(prefix));
+  }
+  const auto& failedAdds = observation.failedAddPrefixes;
+  if (call->accepted || !failedAdds.empty() ||
+      !observation.failedDeletePrefixes.empty()) {
+    for (const auto& prefix : observation.prefixes) {
+      if (std::find(failedAdds.begin(), failedAdds.end(), prefix) ==
+          failedAdds.end()) {
+        observation.acceptedPrefixes.push_back(prefix);
+      }
+    }
   }
   return observation;
 }

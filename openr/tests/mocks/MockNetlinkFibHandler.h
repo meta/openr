@@ -44,6 +44,8 @@ class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
     std::vector<thrift::UnicastRoute> routes;
     std::vector<thrift::IpPrefix> prefixes;
     bool accepted{false};
+    std::vector<thrift::IpPrefix> failedAddPrefixes{};
+    std::vector<thrift::IpPrefix> failedDeletePrefixes{};
   };
 
   void startUnicastObservation();

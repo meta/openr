@@ -130,6 +130,12 @@ TestPlatform::setFibServiceWriteHealthy(bool isHealthy) {
 }
 
 void
+TestPlatform::setFibServiceRejectedPrefixes(
+    const std::vector<folly::CIDRNetwork>& prefixes) {
+  fibHandler_->setDirtyState(prefixes, {});
+}
+
+void
 TestPlatform::startFibServiceObservation() {
   fibHandler_->startUnicastObservation();
 }

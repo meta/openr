@@ -130,6 +130,7 @@ MockNetlinkFibHandler::addUnicastRoutes(
   addRoutesCount_ += call.routes.size() - failedPrefixes.size();
   updateUnicastRoutesEvents_.push(folly::Unit{});
   call.accepted = failedPrefixes.empty();
+  call.failedAddPrefixes = failedPrefixes;
   recordUnicastCall(std::move(call));
 
   // Throw FibUpdateError if applicable
@@ -214,6 +215,8 @@ MockNetlinkFibHandler::syncFib(
     failedPrefixesToDelete.emplace_back(ipPrefix);
   }
   call.accepted = failedPrefixesToAdd.empty() && failedPrefixesToDelete.empty();
+  call.failedAddPrefixes = failedPrefixesToAdd;
+  call.failedDeletePrefixes = failedPrefixesToDelete;
   recordUnicastCall(std::move(call));
 
   // Throw FibUpdateError if applicable

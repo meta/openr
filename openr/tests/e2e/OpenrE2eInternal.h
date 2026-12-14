@@ -59,6 +59,7 @@ class OpenrE2eLab::Impl final {
   void restartFibService();
   void setFibServiceAvailable(bool isAvailable);
   void setFibServiceWriteHealthy(bool isHealthy);
+  void setFibServiceRejectedPrefixes(const std::vector<std::string>& prefixes);
   void startFibServiceObservation();
   std::optional<FibServiceCall> awaitFibServiceCall(
       std::chrono::milliseconds timeout);

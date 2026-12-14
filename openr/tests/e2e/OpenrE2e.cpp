@@ -314,6 +314,23 @@ OpenrE2eLab::setFibServiceWriteHealthy(bool isHealthy) {
 }
 
 void
+OpenrE2eLab::Impl::setFibServiceRejectedPrefixes(
+    const std::vector<std::string>& prefixes) {
+  std::vector<folly::CIDRNetwork> rejected;
+  rejected.reserve(prefixes.size());
+  for (const auto& prefix : prefixes) {
+    rejected.push_back(folly::IPAddress::createNetwork(prefix));
+  }
+  platform_.setFibServiceRejectedPrefixes(rejected);
+}
+
+void
+OpenrE2eLab::setFibServiceRejectedPrefixes(
+    const std::vector<std::string>& prefixes) {
+  impl_->setFibServiceRejectedPrefixes(prefixes);
+}
+
+void
 OpenrE2eLab::Impl::setLinkMetric(const std::string& name, std::int32_t metric) {
   requireStarted();
   controlClient_->sync_setInterfaceMetric(peer(name).dutIfName, metric);

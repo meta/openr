@@ -62,11 +62,18 @@ class OpenrE2eLab final {
   // Reject route writes at the mock FibService. Keepalive remains available.
   void setFibServiceWriteHealthy(bool isHealthy);
 
+  // Set the mock FibService's prefix-specific fault before or after startup.
+  void setFibServiceRejectedPrefixes(const std::vector<std::string>& prefixes);
+
   struct FibServiceCall {
     std::string_view method;
     std::int16_t clientId;
     bool accepted; // The mock accepted the entire request.
     std::vector<std::string> prefixes;
+    std::vector<std::string> acceptedPrefixes{};
+    // Populated only for typed PlatformFibUpdateError results.
+    std::vector<std::string> failedAddPrefixes{};
+    std::vector<std::string> failedDeletePrefixes{};
   };
 
   // Start before or after lab startup. Starting again discards buffered calls.
