@@ -15,6 +15,13 @@
 
 #include <openr/tests/mocks/MockNetlinkFibHandler.h>
 
+namespace openr {
+class FakeKvStoreHandler;
+namespace thrift {
+class FabricConfig;
+}
+} // namespace openr
+
 namespace openr::e2e {
 
 // Same-area chain A--B--S. A and B run Open/R. S is a synthetic peer of B.
@@ -24,12 +31,23 @@ class MultiNodeLab final {
   // Only the default IPv6 fixture attaches S to B.
   enum class TransitMode { IPV6_ONLY, NATIVE_IPV4, IPV4_OVER_IPV6 };
 
+  struct BbfConfig {
+    std::string spineName;
+    std::string leafName;
+    std::string ebName;
+    std::shared_ptr<FakeKvStoreHandler> ebStore;
+  };
+
   MultiNodeLab();
   explicit MultiNodeLab(TransitMode mode);
+  MultiNodeLab(const BbfConfig& bbf, const thrift::FabricConfig& fabric);
   ~MultiNodeLab();
 
   void setPrefix(Node origin, const std::string& cidr, bool advertised);
   void setTransitLink(bool isUp);
+  void cutTransitAt(Node node);
+  void bringUpExternalLink();
+  void setSyncLane(bool isUp);
   void setTransitAddress(Node node, const std::string& cidr, bool isPresent);
   uint16_t controlPort(Node observer) const;
   uint16_t kvStorePort(Node observer) const;

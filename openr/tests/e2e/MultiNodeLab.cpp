@@ -22,6 +22,7 @@
 #include <openr/common/LsdbUtil.h>
 #include <openr/common/NetworkUtil.h>
 #include <openr/config/Config.h>
+#include <openr/if/gen-cpp2/OpenrConfig_types.h>
 #include <openr/if/gen-cpp2/OpenrCtrlCppAsyncClient.h>
 #include <openr/tests/e2e/OpenrE2eConfig.h>
 #include <openr/tests/e2e/OpenrKvStoreService.h>
@@ -49,18 +50,26 @@ constexpr Endpoint kAb{"a-b", 101, "fe80::a"};
 constexpr Endpoint kBa{"b-a", 102, "fe80::b"};
 constexpr Endpoint kBs{"b-s", 103, "fe80::c"};
 constexpr Endpoint kSb{"s-b", 104, "fe80::d"};
+constexpr Endpoint kSyncLocal{"a-sync", 105, "fe80::e"};
+constexpr Endpoint kSyncRemote{"e-sync", 106, "fe80::f"};
 
 struct RealNode {
   explicit RealNode(std::string nodeName) : name{std::move(nodeName)} {}
 
   void
-  start(const std::shared_ptr<MockIoProvider>& io, TransitMode mode) {
+  start(
+      const std::shared_ptr<MockIoProvider>& io,
+      TransitMode mode,
+      const thrift::FabricConfig* fabric) {
     platform.startFibServiceObservation();
     platform.start();
     const auto& path = platform.persistentStorePath();
     auto settings =
         makeOpenrE2eConfig(name, platform.fibPort(), kvStore.port(), path);
     settings.enable_rib_policy() = false;
+    if (fabric) {
+      settings.fabric_config() = *fabric;
+    }
     if (mode != TransitMode::IPV6_ONLY) {
       settings.enable_v4() = true;
       settings.v4_over_v6_nexthop() = mode == TransitMode::IPV4_OVER_IPV6;
@@ -94,12 +103,45 @@ struct RealNode {
   std::unique_ptr<CtrlClient> control;
 };
 
+SyntheticPeerConfig
+peerConfig(
+    const RealNode& node,
+    const Endpoint& local,
+    const Endpoint& remote,
+    const std::shared_ptr<MockIoProvider>& io,
+    const MultiNodeLab::BbfConfig* bbf) {
+  return SyntheticPeerConfig{
+      .nodeName = node.name,
+      .peerName = bbf ? bbf->ebName : "S",
+      .dutIfName = local.name,
+      .peerIfName = remote.name,
+      .dutIfIndex = local.index,
+      .peerIfIndex = remote.index,
+      .dutV6Address = local.address,
+      .peerV6Address = remote.address,
+      .dutKvStorePort = node.kvStore.port(),
+      .ioProvider = io,
+      .initialKeyVals = {},
+      .transportIfName = {},
+      .kvStoreHandler = bbf ? bbf->ebStore : nullptr};
+}
+
 } // namespace
 
 class MultiNodeLab::Impl {
  public:
+  explicit Impl(const BbfConfig* bbf = nullptr)
+      : a{bbf ? bbf->spineName : "A"},
+        b{bbf ? bbf->leafName : "B"},
+        s{peerConfig(b, kBs, kSb, io, bbf)} {
+    if (bbf) {
+      syncPeer = std::make_unique<SyntheticPeer>(
+          peerConfig(a, kSyncLocal, kSyncRemote, io, bbf));
+    }
+  }
+
   void
-  start(TransitMode mode) {
+  start(TransitMode mode, const thrift::FabricConfig* fabric = nullptr) {
     useSynthetic = mode == TransitMode::IPV6_ONLY;
     io->addIfNameIfIndex({
         {kAb.name, kAb.index},
@@ -107,29 +149,43 @@ class MultiNodeLab::Impl {
         {kBs.name, kBs.index},
         {kSb.name, kSb.index},
     });
-    setTransitConnectivity(/*isUp=*/true);
+    if (syncPeer) {
+      io->addIfNameIfIndex({
+          {kSyncLocal.name, kSyncLocal.index},
+          {kSyncRemote.name, kSyncRemote.index},
+      });
+    }
+    externalUp = useSynthetic && !syncPeer;
+    refreshConnectivity();
     ioThread = std::thread([this] { io->start(); });
     io->waitUntilRunning();
     if (useSynthetic) {
       s.start();
     }
-    a.start(io, mode);
-    b.start(io, mode);
+    if (syncPeer) {
+      syncPeer->start();
+    }
+    a.start(io, mode, fabric);
+    b.start(io, mode, fabric);
     a.linkUp(kAb);
     b.linkUp(kBa);
-    if (useSynthetic) {
+    if (externalUp) {
       b.linkUp(kBs);
     }
   }
 
   void
-  setTransitConnectivity(bool isUp) {
+  refreshConnectivity() {
     ConnectedIfPairs links;
-    if (useSynthetic) {
+    if (externalUp) {
       links[kBs.name].emplace_back(kSb.name, 0);
       links[kSb.name].emplace_back(kBs.name, 0);
     }
-    if (isUp) {
+    if (syncUp) {
+      links[kSyncLocal.name].emplace_back(kSyncRemote.name, 0);
+      links[kSyncRemote.name].emplace_back(kSyncLocal.name, 0);
+    }
+    if (transitUp) {
       links[kAb.name].emplace_back(kBa.name, 0);
       links[kBa.name].emplace_back(kAb.name, 0);
     }
@@ -138,6 +194,9 @@ class MultiNodeLab::Impl {
 
   ~Impl() {
     s.stopSpark();
+    if (syncPeer) {
+      syncPeer->stopSpark();
+    }
     a.graph.reset();
     b.graph.reset();
     if (ioThread.joinable()) {
@@ -163,22 +222,14 @@ class MultiNodeLab::Impl {
   }
 
   std::shared_ptr<MockIoProvider> io{std::make_shared<MockIoProvider>()};
-  RealNode a{"A"};
-  RealNode b{"B"};
-  SyntheticPeer s{SyntheticPeerConfig{
-      .nodeName = b.name,
-      .peerName = "S",
-      .dutIfName = kBs.name,
-      .peerIfName = kSb.name,
-      .dutIfIndex = kBs.index,
-      .peerIfIndex = kSb.index,
-      .dutV6Address = kBs.address,
-      .peerV6Address = kSb.address,
-      .dutKvStorePort = b.kvStore.port(),
-      .ioProvider = io,
-      .initialKeyVals = {},
-      .transportIfName = {}}};
+  RealNode a;
+  RealNode b;
+  SyntheticPeer s;
+  std::unique_ptr<SyntheticPeer> syncPeer;
   bool useSynthetic{false};
+  bool transitUp{true};
+  bool externalUp{false};
+  bool syncUp{false};
   std::thread ioThread;
 };
 
@@ -188,13 +239,52 @@ MultiNodeLab::MultiNodeLab(TransitMode mode) : impl_{std::make_unique<Impl>()} {
   impl_->start(mode);
 }
 
+MultiNodeLab::MultiNodeLab(
+    const BbfConfig& bbf, const thrift::FabricConfig& fabric)
+    : impl_{std::make_unique<Impl>(&bbf)} {
+  impl_->start(TransitMode::IPV6_ONLY, &fabric);
+}
+
 MultiNodeLab::~MultiNodeLab() = default;
 
 void
 MultiNodeLab::setTransitLink(bool isUp) {
-  impl_->setTransitConnectivity(isUp);
+  impl_->transitUp = isUp;
+  impl_->refreshConnectivity();
   impl_->a.platform.setLink(kAb.name, kAb.index, isUp);
   impl_->b.platform.setLink(kBa.name, kBa.index, isUp);
+}
+
+void
+MultiNodeLab::cutTransitAt(Node node) {
+  auto& router = impl_->realNode(node);
+  const auto& endpoint = node == Node::A ? kAb : kBa;
+  impl_->transitUp = false;
+  impl_->refreshConnectivity();
+  router.platform.setLink(endpoint.name, endpoint.index, /*isUp=*/false);
+}
+
+void
+MultiNodeLab::bringUpExternalLink() {
+  impl_->syntheticPeer();
+  impl_->externalUp = true;
+  impl_->refreshConnectivity();
+  impl_->b.linkUp(kBs);
+}
+
+void
+MultiNodeLab::setSyncLane(bool isUp) {
+  if (!impl_->syncPeer) {
+    throw std::logic_error("Sync lane requires the BBF fixture");
+  }
+  impl_->syncUp = isUp;
+  impl_->refreshConnectivity();
+  if (isUp) {
+    impl_->a.linkUp(kSyncLocal);
+  } else {
+    impl_->a.platform.setLink(
+        kSyncLocal.name, kSyncLocal.index, /*isUp=*/false);
+  }
 }
 
 void
