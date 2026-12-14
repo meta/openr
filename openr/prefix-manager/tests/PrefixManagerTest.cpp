@@ -1971,6 +1971,39 @@ TEST_F(RouteOriginationOverrideFixture, ReadFromConfig) {
   waitForKvStorePublication(kvStoreUpdatesReader, exp, expDeleted);
 }
 
+TEST_F(
+    RouteOriginationOverrideFixture, FibRejectionKeepsStaticOriginDesired_WB) {
+  auto kvReader = kvStoreWrapper->getReader();
+  auto routeReader = getEarlyStaticRoutesReaderPtr();
+  ASSERT_TRUE(waitForRouteUpdate(*routeReader, thrift::PrefixType::CONFIG));
+
+  const auto entry =
+      createPrefixEntry(toIpPrefix(v4Prefix_), thrift::PrefixType::CONFIG);
+  const folly::
+      F14FastMap<std::pair<std::string, std::string>, thrift::PrefixEntry>
+          expected{
+              {prefixKeyV4AreaA_, entry},
+              {prefixKeyV4AreaB_, entry},
+              {prefixKeyV4AreaC_, entry}};
+  auto live = expected;
+  folly::F14FastSet<std::pair<std::string, std::string>> deleted;
+  waitForKvStorePublication(kvReader, live, deleted);
+
+  DecisionRouteUpdate rejected;
+  rejected.unicastRoutesToDelete.emplace(v4Network_);
+  fibRouteUpdatesQueue.push(std::move(rejected));
+  deleted = {prefixKeyV4AreaA_, prefixKeyV4AreaB_, prefixKeyV4AreaC_};
+  waitForKvStorePublication(kvReader, live, deleted);
+  EXPECT_FALSE(waitForRouteUpdate(*routeReader).has_value());
+
+  DecisionRouteUpdate accepted;
+  accepted.addRouteToUpdate(RibUnicastEntry(
+      v4Network_, {}, entry, Constants::kDefaultArea.toString()));
+  fibRouteUpdatesQueue.push(std::move(accepted));
+  live = expected;
+  waitForKvStorePublication(kvReader, live, deleted);
+}
+
 TEST_F(RouteOriginationFixture, BasicAdvertiseWithdraw) {
   // RQueue interface to read route updates
   auto staticRoutesReader = staticRouteUpdatesQueue.getReader();

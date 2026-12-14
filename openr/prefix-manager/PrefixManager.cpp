@@ -734,15 +734,20 @@ PrefixManager::syncKvStore() {
        * from KvStore.
        */
       const auto& it = advertiseStatus_.find(prefix);
-      if (advertiseStatus_.cend() != it &&
-          (!prefixEntryReadyToBeAdvertised(it->second.advertisedBestEntry))) {
+      if (advertiseStatus_.cend() != it && !it->second.areas.empty() &&
+          !prefixEntryReadyToBeAdvertised(it->second.advertisedBestEntry)) {
         XLOGF(
             DBG1,
             "Deleting previously advertised key: {} from area: {}",
             folly::IPAddress::networkToString(prefix),
             folly::join(",", it->second.areas));
 
-        deletePrefixKeysInKvStore(prefix, routeUpdatesForDecision);
+        /*
+         * Fib needs the desired static route for its retry. Withdraw only the
+         * advertised keys until Fib acknowledges the route again.
+         */
+        deleteKvStoreKeyHelper(prefix, it->second.areas);
+        it->second.areas.clear();
         ++syncedPrefixCnt;
       }
     }
