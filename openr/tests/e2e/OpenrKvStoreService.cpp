@@ -19,7 +19,9 @@
 #include <thrift/lib/cpp2/server/ThriftServer.h>
 #include <thrift/lib/cpp2/util/ScopedServerThread.h>
 
+#include <openr/common/MainUtil.h>
 #include <openr/kvstore/KvStore.h>
+#include <openr/kvstore/KvStorePeerIngressLimit.h>
 #include <openr/kvstore/KvStoreServiceHandler.h>
 
 namespace openr::e2e {
@@ -43,6 +45,7 @@ class OpenrKvStoreService::Impl {
   std::shared_ptr<apache::thrift::ThriftServer> server_;
   apache::thrift::util::ScopedServerThread serverThread_;
   std::atomic<bool> running_{false};
+  std::shared_ptr<OpenrIngressKvStoreBackpressure> ingress_;
 };
 
 OpenrKvStoreService::OpenrKvStoreService() : impl_{std::make_unique<Impl>()} {}
@@ -65,13 +68,16 @@ OpenrKvStoreService::start(E2eKvStore& kvStore, const std::string& nodeName) {
     throw std::logic_error("KvStore service cannot be restarted");
   }
 
+  impl_->ingress_ = createOpenrIngressKvStoreBackpressure();
   impl_->handler_ = std::make_shared<KvStoreServiceHandler<E2eKvStoreClient>>(
-      nodeName, &kvStore);
+      nodeName, &kvStore, impl_->ingress_);
   impl_->server_ = std::make_shared<apache::thrift::ThriftServer>();
   impl_->server_->setNumIOWorkerThreads(1);
   impl_->server_->setNumAcceptThreads(1);
   impl_->server_->setQueueTimeout(std::chrono::milliseconds::zero());
   impl_->server_->setInterface(impl_->handler_);
+  configureKvStorePeerThriftServerMemoryLimits(
+      *impl_->server_, impl_->ingress_);
   impl_->server_->useExistingSocket(std::move(impl_->socket_));
   impl_->serverThread_.start(impl_->server_);
   impl_->running_.store(true);
@@ -82,6 +88,7 @@ OpenrKvStoreService::stop() {
   if (!impl_->running_.exchange(false)) {
     return;
   }
+  impl_->ingress_->stopPausing();
   impl_->serverThread_.stop();
   impl_->serverThread_.join();
   impl_->server_.reset();
