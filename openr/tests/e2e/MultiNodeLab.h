@@ -1,0 +1,40 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#pragma once
+
+#include <chrono>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include <openr/tests/mocks/MockNetlinkFibHandler.h>
+
+namespace openr::e2e {
+
+// Same-area chain A--B--S. A and B run Open/R. S is a synthetic peer of B.
+class MultiNodeLab final {
+ public:
+  enum class Node { A, B, S };
+
+  MultiNodeLab();
+  ~MultiNodeLab();
+
+  void setPrefix(Node origin, const std::string& cidr, bool advertised);
+
+  using Timeout = std::chrono::milliseconds;
+  bool awaitAPrefixAtS(
+      const std::string& cidr, bool advertised, Timeout timeout) const;
+  std::optional<MockNetlinkFibHandler::UnicastCall> awaitFibCall(
+      Node observer, Timeout timeout);
+
+ private:
+  class Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+} // namespace openr::e2e
