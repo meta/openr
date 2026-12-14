@@ -232,6 +232,10 @@ OpenrE2eLab::Impl::awaitFibServiceCall(std::chrono::milliseconds timeout) {
   for (const auto& prefix : call->failedDeletePrefixes) {
     observation.failedDeletePrefixes.push_back(prefixText(prefix));
   }
+  if (call->retainedStaleSyncDelete) {
+    observation.retainedStaleSyncDelete =
+        prefixText(*call->retainedStaleSyncDelete);
+  }
   const auto& failedAdds = observation.failedAddPrefixes;
   if (call->accepted || !failedAdds.empty() ||
       !observation.failedDeletePrefixes.empty()) {

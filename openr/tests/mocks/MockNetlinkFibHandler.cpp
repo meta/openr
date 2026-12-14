@@ -7,6 +7,7 @@
 
 #include <openr/tests/mocks/MockNetlinkFibHandler.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -177,7 +178,17 @@ MockNetlinkFibHandler::syncFib(
 
   // Sync routes
   std::vector<thrift::IpPrefix> failedPrefixesToAdd, failedPrefixesToDelete;
+  const auto stale = failedStaleSyncDelete_.withWLock(
+      [](auto& target) { return std::exchange(target, std::nullopt); });
+  UnicastRoutes::node_type retained;
+  if (stale && std::ranges::none_of(call.routes, [&](const auto& route) {
+        return toIPNetwork(*route.dest()) == *stale;
+      })) {
+    retained = unicastRouteDb->extract(*stale);
+  }
   unicastRouteDb->clear();
+  const bool restored =
+      !retained.empty() && unicastRouteDb->insert(std::move(retained)).inserted;
   for (auto const& route : call.routes) {
     auto prefix = std::make_pair(
         toIPAddress(*route.dest()->prefixAddress()),
@@ -197,6 +208,10 @@ MockNetlinkFibHandler::syncFib(
         as<folly::F14FastSet<std::pair<std::string, folly::IPAddress>>>();
 
     unicastRouteDb->emplace(prefix, newNextHops);
+  }
+  if (restored && unicastRouteDb->contains(*stale)) {
+    call.retainedStaleSyncDelete = toIpPrefix(*stale);
+    failedPrefixesToDelete.push_back(*call.retainedStaleSyncDelete);
   }
   ++fibSyncCount_;
   syncFibEvents_.push(folly::Unit{});

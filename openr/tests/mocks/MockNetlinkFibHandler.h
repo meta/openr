@@ -46,6 +46,7 @@ class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
     bool accepted{false};
     std::vector<thrift::IpPrefix> failedAddPrefixes{};
     std::vector<thrift::IpPrefix> failedDeletePrefixes{};
+    std::optional<thrift::IpPrefix> retainedStaleSyncDelete{};
   };
 
   void startUnicastObservation();
@@ -156,6 +157,11 @@ class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
       std::vector<folly::CIDRNetwork> const& dirtyPrefixes,
       std::vector<int32_t> const& dirtyLabels);
 
+  void
+  failNextStaleSyncDelete(const folly::CIDRNetwork& prefix) {
+    *failedStaleSyncDelete_.wlock() = prefix;
+  }
+
   void stop();
 
   void restart();
@@ -186,6 +192,7 @@ class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
   // Dirty prefixes & labels in HW, and also won't be accepted from clients
   folly::Synchronized<folly::F14FastSet<folly::CIDRNetwork>> dirtyPrefixes_;
   folly::Synchronized<folly::F14FastSet<int32_t>> dirtyLabels_;
+  folly::Synchronized<std::optional<folly::CIDRNetwork>> failedStaleSyncDelete_;
 
   // Stats
   std::atomic<size_t> fibSyncCount_{0};

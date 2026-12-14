@@ -422,6 +422,17 @@ OpenrE2eLab::setFibServiceRejectedPrefixes(
 }
 
 void
+OpenrE2eLab::Impl::failNextFibServiceStaleSyncDelete(const std::string& cidr) {
+  platform_.failNextFibServiceStaleSyncDelete(
+      folly::IPAddress::createNetwork(cidr));
+}
+
+void
+OpenrE2eLab::failNextFibServiceStaleSyncDelete(const std::string& cidr) {
+  impl_->failNextFibServiceStaleSyncDelete(cidr);
+}
+
+void
 OpenrE2eLab::Impl::setLinkMetric(const std::string& name, std::int32_t metric) {
   requireStarted();
   controlClient_->sync_setInterfaceMetric(peer(name).dutIfName, metric);

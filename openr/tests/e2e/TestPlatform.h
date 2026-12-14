@@ -55,6 +55,7 @@ class TestPlatform final {
   void setFibServiceWriteHealthy(bool isHealthy);
   void setFibServiceRejectedPrefixes(
       const std::vector<folly::CIDRNetwork>& prefixes);
+  void failNextFibServiceStaleSyncDelete(const folly::CIDRNetwork& prefix);
   void startFibServiceObservation();
   std::optional<MockNetlinkFibHandler::UnicastCall> awaitFibServiceCall(
       std::chrono::milliseconds timeout);

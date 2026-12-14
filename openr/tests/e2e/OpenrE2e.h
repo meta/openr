@@ -96,6 +96,9 @@ class OpenrE2eLab final {
 
   // Set the mock FibService's prefix-specific fault before or after startup.
   void setFibServiceRejectedPrefixes(const std::vector<std::string>& prefixes);
+  // Fail one stale deletion in the next processed sync if the named route is
+  // installed and omitted from the desired snapshot.
+  void failNextFibServiceStaleSyncDelete(const std::string& cidr);
 
   struct FibServiceCall {
     std::string_view method;
@@ -107,6 +110,7 @@ class OpenrE2eLab final {
     std::vector<std::string> failedAddPrefixes{};
     std::vector<std::string> failedDeletePrefixes{};
     std::vector<thrift::UnicastRoute> routes{};
+    std::optional<std::string> retainedStaleSyncDelete{};
   };
 
   // Start before or after lab startup. Starting again discards buffered calls.

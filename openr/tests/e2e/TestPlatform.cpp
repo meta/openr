@@ -136,6 +136,12 @@ TestPlatform::setFibServiceRejectedPrefixes(
 }
 
 void
+TestPlatform::failNextFibServiceStaleSyncDelete(
+    const folly::CIDRNetwork& prefix) {
+  fibHandler_->failNextStaleSyncDelete(prefix);
+}
+
+void
 TestPlatform::startFibServiceObservation() {
   fibHandler_->startUnicastObservation();
 }

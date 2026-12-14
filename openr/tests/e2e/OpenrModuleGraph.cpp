@@ -7,12 +7,16 @@
 
 #include <openr/tests/e2e/OpenrModuleGraphInternal.h>
 
+#include <exception>
 #include <stdexcept>
 #include <utility>
 
+#include <folly/io/async/EventBase.h>
+#include <folly/portability/Event.h>
 #include <thrift/lib/cpp2/util/ScopedServerInterfaceThread.h>
 
 #include <openr/common/OpenrEventBase.h>
+#include <openr/config-store/PersistentStore.h>
 #include <openr/ctrl-server/OpenrCtrlHandler.h>
 #include <openr/tests/e2e/OpenrQueueBundle.h>
 #include <openr/tests/mocks/MockIoProvider.h>
@@ -87,6 +91,16 @@ OpenrModuleGraph::Impl::stop() {
     thread.join();
   }
   threads_.clear();
+
+  /* Complete queued writes before PersistentStore destroys its database. */
+  if (persistentStore_) {
+    auto* eventBase = persistentStore_->getEvb();
+    while (eventBase->getNotificationQueueSize() != 0) {
+      if (!eventBase->loopOnce(EVLOOP_NONBLOCK)) {
+        std::terminate();
+      }
+    }
+  }
   orderedModules_.clear();
 }
 
