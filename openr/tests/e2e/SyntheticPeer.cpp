@@ -46,9 +46,12 @@ constexpr uint32_t kRpcTimeoutMs{5000};
 class E2eSparkIo final : public MockSparkIo {
  public:
   E2eSparkIo(
-      std::shared_ptr<MockIoProvider> ioProvider, std::string transportIfName)
+      std::shared_ptr<MockIoProvider> ioProvider,
+      std::string transportIfName,
+      SparkEgressPacer paceSpark)
       : MockSparkIo(std::move(ioProvider)),
-        transportIfName_{std::move(transportIfName)} {}
+        transportIfName_{std::move(transportIfName)},
+        paceSpark_{std::move(paceSpark)} {}
 
   void
   registerCallback(
@@ -103,11 +106,11 @@ class E2eSparkIo final : public MockSparkIo {
       return;
     }
     const bool holdAdjacency = holdAdjacency_.load();
-    if (state == Transmission::RUNNING && !sequenceBase_ && !holdAdjacency) {
+    if (state == Transmission::RUNNING && !sequenceBase_ && !holdAdjacency &&
+        !paceSpark_) {
       MockSparkIo::sendPacket(dstIfIndex, srcAddr, packet, latency);
       return;
     }
-
     apache::thrift::CompactSerializer serializer;
     if (state == Transmission::RESUMING && resumeHello_) {
       /* Send the restart-completion Hello before any new handshake. */
@@ -120,6 +123,9 @@ class E2eSparkIo final : public MockSparkIo {
     }
     auto message =
         readThriftObjStr<thrift::SparkHelloPacket>(packet, serializer);
+    if (paceSpark_ && !paceSpark_(message)) {
+      return;
+    }
     if (auto hello = message.helloMsg()) {
       auto& payload = hello.value();
       payload.seqNum() = senderSequence(*payload.seqNum(), state);
@@ -135,7 +141,7 @@ class E2eSparkIo final : public MockSparkIo {
       auto& payload = heartbeat.value();
       payload.seqNum() = senderSequence(*payload.seqNum(), state);
       payload.holdAdjacency() = holdAdjacency;
-    } else {
+    } else if (!paceSpark_) {
       MockSparkIo::sendPacket(dstIfIndex, srcAddr, packet, latency);
       return;
     }
@@ -145,7 +151,6 @@ class E2eSparkIo final : public MockSparkIo {
 
  private:
   enum class Transmission { RUNNING, ARMED, PAUSED, RESUMING };
-
   int64_t
   senderSequence(int64_t sequence, Transmission state) {
     if (state == Transmission::RESUMING) {
@@ -157,9 +162,10 @@ class E2eSparkIo final : public MockSparkIo {
   }
 
   std::string transportIfName_;
+  SparkEgressPacer paceSpark_;
   std::atomic<Transmission> transmission_{Transmission::RUNNING};
   std::atomic<bool> holdAdjacency_{false};
-  // SparkFaker serializes the sends under its neighbor lock.
+  // SparkFaker serializes outbound sends.
   std::optional<int64_t> sequenceBase_;
   std::optional<thrift::SparkHelloPacket> resumeHello_;
 };
@@ -227,7 +233,8 @@ class SyntheticPeer::Impl final {
         sparkIo_{std::make_shared<E2eSparkIo>(
             config_.ioProvider,
             config_.transportIfName.empty() ? config_.peerIfName
-                                            : config_.transportIfName)},
+                                            : config_.transportIfName,
+            std::move(config_.paceSpark))},
         sparkFaker_{sparkIo_} {
     kvStoreSocket_ =
         folly::AsyncServerSocket::UniquePtr{new folly::AsyncServerSocket()};
@@ -237,7 +244,6 @@ class SyntheticPeer::Impl final {
     folly::SocketAddress address;
     kvStoreSocket_->getAddress(&address);
     kvStorePort_ = address.getPort();
-
     sparkFaker_.addNeighbor(
         config_.peerName,
         config_.peerIfName,
@@ -250,7 +256,6 @@ class SyntheticPeer::Impl final {
       throw std::logic_error("Spark peer was not registered");
     }
   }
-
   ~Impl() {
     stop();
   }

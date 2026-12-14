@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,9 +19,14 @@
 namespace openr {
 class FakeKvStoreHandler;
 class MockIoProvider;
+namespace thrift {
+class SparkHelloPacket;
+}
 } // namespace openr
 
 namespace openr::e2e {
+
+using SparkEgressPacer = std::function<bool(thrift::SparkHelloPacket&)>;
 
 struct SyntheticPeerConfig {
   std::string nodeName{"node"};
@@ -37,6 +43,7 @@ struct SyntheticPeerConfig {
   std::optional<thrift::KeyVals> initialKeyVals;
   std::string transportIfName;
   std::shared_ptr<FakeKvStoreHandler> kvStoreHandler{};
+  SparkEgressPacer paceSpark{};
 };
 
 class SyntheticPeer final {

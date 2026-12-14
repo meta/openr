@@ -20,7 +20,10 @@
 
 namespace openr {
 class FakeKvStoreHandler;
+namespace thrift {
+class SparkHelloPacket;
 }
+} // namespace openr
 
 namespace openr::e2e {
 
@@ -30,6 +33,7 @@ class Topology;
 class OpenrE2eLab final {
  public:
   using ConfigCustomizer = std::function<void(thrift::OpenrConfig&)>;
+  using SparkEgressPacer = std::function<bool(thrift::SparkHelloPacket&)>;
   explicit OpenrE2eLab(
       std::string nodeName, ConfigCustomizer customizeConfig = {});
   explicit OpenrE2eLab(const Topology& topology);
@@ -38,10 +42,14 @@ class OpenrE2eLab final {
   OpenrE2eLab(const OpenrE2eLab&) = delete;
   OpenrE2eLab& operator=(const OpenrE2eLab&) = delete;
 
-  // An optional handler replaces the synthetic peer's default KvStore endpoint.
+  /*
+   * The optional handler serves KvStore. The pacer can withhold or forward
+   * valid Spark packets on the mock wire for this peer.
+   */
   void addPeer(
       const std::string& name,
-      std::shared_ptr<FakeKvStoreHandler> kvStoreHandler = {});
+      std::shared_ptr<FakeKvStoreHandler> kvStoreHandler = {},
+      SparkEgressPacer paceSpark = {});
   void start();
   void stop();
   uint16_t controlPort() const;
