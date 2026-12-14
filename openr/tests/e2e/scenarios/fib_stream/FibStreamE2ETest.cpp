@@ -152,9 +152,9 @@ class FibSubscriber final {
   }
 
   folly::coro::Task<RouteChange>
-  nextChange(const RouteSpec& route) {
+  nextChange(const RouteSpec& route, const RouteSpec* absent = nullptr) {
     co_return co_await co_withExecutor(
-        thread_.getEventBase(), readChange(prefixOf(route)));
+        thread_.getEventBase(), readChange(prefixOf(route), absent));
   }
 
   void
@@ -189,7 +189,7 @@ class FibSubscriber final {
   }
 
   folly::coro::Task<RouteChange>
-  readChange(thrift::IpPrefix prefix) {
+  readChange(thrift::IpPrefix prefix, const RouteSpec* absent) {
     const auto deadline = Clock::now() + kStreamTimeout;
     for (auto now = Clock::now(); now < deadline; now = Clock::now()) {
       const auto remaining =
@@ -210,6 +210,10 @@ class FibSubscriber final {
         }
         adds = observed(*delta->unicastRoutesToUpdate());
         deletes = *delta->unicastRoutesToDelete();
+      }
+      if (absent && findRoute(adds, prefixOf(*absent))) {
+        throw std::runtime_error(
+            std::string{name} + " replayed a withdrawn route " + absent->cidr);
       }
       const auto* added = findRoute(adds, prefix);
       const bool deleted = std::ranges::find(deletes, prefix) != deletes.end();
@@ -322,17 +326,24 @@ CO_TEST(FibStreamE2ETest, ReconnectingDetailSubscriberGetsFreshSnapshot) {
   expectInSnapshot(detail, co_await detail.subscribe(), kBaseline);
   detail.disconnect();
 
+  lab.withdrawPrefix(kBaseline.peer, kBaseline.cidr);
+  expectDelete(normal, co_await normal.nextChange(kBaseline));
+  CO_ASSERT_TRUE(lab.awaitRouteAbsent(kBaseline.cidr, kConvergenceTimeout));
   advertise(lab, kLive);
   expectAdd(normal, co_await normal.nextChange(kLive), kLive);
+  CO_ASSERT_TRUE(
+      lab.awaitProgrammedRoute(kLive.cidr, {kLive.peer}, kConvergenceTimeout));
   const auto snapshot = co_await detail.subscribe();
-  expectInSnapshot(detail, snapshot, kBaseline);
+  EXPECT_EQ(nullptr, findRoute(snapshot, prefixOf(kBaseline)));
   expectInSnapshot(detail, snapshot, kLive);
 
   advertise(lab, kResumed);
   expectAdd(normal, co_await normal.nextChange(kResumed), kResumed);
-  expectAdd(detail, co_await detail.nextChange(kResumed), kResumed);
+  expectAdd(detail, co_await detail.nextChange(kResumed, &kBaseline), kResumed);
   EXPECT_TRUE(lab.awaitProgrammedRoute(
       kResumed.cidr, {kResumed.peer}, kConvergenceTimeout));
+  EXPECT_TRUE(
+      lab.awaitRouteAbsent(kBaseline.cidr, std::chrono::milliseconds{0}));
   lab.withdrawPrefix(kResumed.peer, kResumed.cidr);
   expectDelete(normal, co_await normal.nextChange(kResumed));
   expectDelete(detail, co_await detail.nextChange(kResumed));
