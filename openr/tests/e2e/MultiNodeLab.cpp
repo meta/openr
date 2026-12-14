@@ -95,15 +95,13 @@ class MultiNodeLab::Impl {
  public:
   void
   start() {
-    ConnectedIfPairs links;
-    for (const auto& [left, right] :
-         {std::pair{kAb, kBa}, std::pair{kBs, kSb}}) {
-      io->addIfNameIfIndex(
-          {{left.name, left.index}, {right.name, right.index}});
-      links[left.name].emplace_back(right.name, 0);
-      links[right.name].emplace_back(left.name, 0);
-    }
-    io->setConnectedPairs(std::move(links));
+    io->addIfNameIfIndex({
+        {kAb.name, kAb.index},
+        {kBa.name, kBa.index},
+        {kBs.name, kBs.index},
+        {kSb.name, kSb.index},
+    });
+    setTransitConnectivity(/*isUp=*/true);
     ioThread = std::thread([this] { io->start(); });
     io->waitUntilRunning();
     s.start();
@@ -112,6 +110,17 @@ class MultiNodeLab::Impl {
     a.linkUp(kAb);
     b.linkUp(kBa);
     b.linkUp(kBs);
+  }
+
+  void
+  setTransitConnectivity(bool isUp) {
+    ConnectedIfPairs links{
+        {kBs.name, {{kSb.name, 0}}}, {kSb.name, {{kBs.name, 0}}}};
+    if (isUp) {
+      links[kAb.name].emplace_back(kBa.name, 0);
+      links[kBa.name].emplace_back(kAb.name, 0);
+    }
+    io->setConnectedPairs(std::move(links));
   }
 
   ~Impl() {
@@ -156,6 +165,19 @@ MultiNodeLab::MultiNodeLab() : impl_{std::make_unique<Impl>()} {
 }
 
 MultiNodeLab::~MultiNodeLab() = default;
+
+void
+MultiNodeLab::setTransitLink(bool isUp) {
+  impl_->setTransitConnectivity(isUp);
+  impl_->a.platform.setLink(kAb.name, kAb.index, isUp);
+  impl_->b.platform.setLink(kBa.name, kBa.index, isUp);
+}
+
+uint16_t
+MultiNodeLab::kvStorePort(Node observer) const {
+  return observer == Node::S ? impl_->s.kvStorePort()
+                             : impl_->realNode(observer).kvStore.port();
+}
 
 void
 MultiNodeLab::setPrefix(Node origin, const std::string& cidr, bool advertised) {

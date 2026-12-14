@@ -8,6 +8,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +26,8 @@ class MultiNodeLab final {
   ~MultiNodeLab();
 
   void setPrefix(Node origin, const std::string& cidr, bool advertised);
+  void setTransitLink(bool isUp);
+  uint16_t kvStorePort(Node observer) const;
 
   using Timeout = std::chrono::milliseconds;
   bool awaitAPrefixAtS(
