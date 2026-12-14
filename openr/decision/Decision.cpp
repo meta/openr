@@ -749,11 +749,6 @@ Decision::updatePendingAdjacency(
     }
     if (areaToPendingAdjacency_[area].empty()) {
       areaToPendingAdjacency_.erase(area);
-      if (areaToPendingAdjacency_.empty()) {
-        // Received adjacency with all peers, trigger initial route build.
-        triggerInitialBuildRoutes();
-        return;
-      }
     }
   }
 }
@@ -991,6 +986,8 @@ Decision::processPublication(thrift::Publication&& thriftPub) {
     return;
   }
 
+  const bool hadPendingAdjacencies = !areaToPendingAdjacency_.empty();
+
   // LSDB addition/update
   std::unordered_set<std::string> changedKeys;
   for (const auto& [key, rawVal] : *thriftPub.keyVals()) {
@@ -1011,6 +1008,11 @@ Decision::processPublication(thrift::Publication&& thriftPub) {
   // Generate/delete fabric kvs if needed.
   if (auto& fabricHelper = areaLinkState.getFabricHelper()) {
     fabricHelper->updateFabricKv(changedKeys, thriftPub);
+  }
+
+  // The initial SPF must see the full publication that cleared the gate.
+  if (hadPendingAdjacencies && areaToPendingAdjacency_.empty()) {
+    triggerInitialBuildRoutes();
   }
 }
 
