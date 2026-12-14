@@ -1070,7 +1070,9 @@ LinkMonitor::getRetryTimeOnUnstableInterfaces() {
           "Interface {} is in backoff state for {}ms",
           interface.getIfName(),
           curRemainMs.count());
-      minRemainMs = std::min(linkflapMaxBackoff_, curRemainMs);
+      const auto bound =
+          minRemainMs.count() == 0 ? linkflapMaxBackoff_ : minRemainMs;
+      minRemainMs = std::min(bound, curRemainMs);
     }
   }
 
