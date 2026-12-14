@@ -550,15 +550,16 @@ SpfSolver::addBestPaths(
     *entry.metrics()->drain_metric() = 1;
   }
 
-  // Create RibUnicastEntry and add it the list
+  // Keep the selected prefix's weight for area policy. The next hops stay ECMP.
+  const auto prefixWeight = entry.weight().to_optional();
   return RibUnicastEntry(
       prefix,
       std::move(nextHops),
       std::move(entry),
       routeSelectionResult.bestNodeArea.second,
-      false, /* doNotInstall */
+      /*doNotInstall=*/false,
       shortestMetric,
-      std::nullopt, /* ucmp weight */
+      prefixWeight,
       localPrefixConsidered);
 }
 
