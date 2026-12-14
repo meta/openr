@@ -53,6 +53,11 @@ enum PrefixForwardingAlgorithm {
   KSP2_ED_ECMP = 1,
 }
 
+exception ConfigError {
+  @thrift.ExceptionMessage
+  1: optional string message;
+}
+
 struct KvstoreFloodRate {
   1: optional i32 flood_msg_per_sec;
   2: optional i32 flood_msg_burst_size;
@@ -125,6 +130,29 @@ struct KvstoreConfig {
    * legitimately in flight. Example: 10000 (10s).
    */
   14: optional i64 flood_drain_reconcile_threshold_ms;
+}
+
+/*
+ * Enum to customize the best route selection algorithm amongst all areas. SHORTEST_DISTANCE is the default algorithm. PER_AREA_SHORTEST_DISTANCE will select both shortest and non shortest distance routes to help form non shortest path LSPs across areas
+ */
+enum RouteSelectionAlgorithm {
+  /*
+   * In order of priority, selects the best routes with the best:
+   *  1) Path preference
+   *  2) Source preference
+   *  3) Distance
+   *
+   *  Default algorithm.
+   */
+  SHORTEST_DISTANCE = 0,
+
+  /*
+   * In order of priority, selects the best routes with the best:
+   *  1) Path preference
+   *  2) Source preference
+   *  3) Best distance for each area
+   */
+  PER_AREA_SHORTEST_DISTANCE = 2,
 }
 
 struct DecisionConfig {
