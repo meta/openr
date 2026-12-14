@@ -28,7 +28,8 @@ OpenrE2eLab::Impl::advertisePrefix(
   requireStarted();
   if (!topology_) {
     if (options.area || !options.tags.empty() ||
-        options.type != thrift::PrefixType::LOOPBACK) {
+        options.type != thrift::PrefixType::LOOPBACK ||
+        options.attributes != PrefixAttributes{}) {
       throw std::invalid_argument("Prefix options require a topology lab");
     }
     peer(name).synthetic->advertisePrefix(cidr);
@@ -45,7 +46,8 @@ OpenrE2eLab::Impl::advertisePrefix(
               folly::IPAddress::createNetwork(cidr),
               options.type,
               options.area.value_or(node.areas.front()),
-              std::move(options.tags)}});
+              std::move(options.tags),
+              std::move(options.attributes)}});
 }
 
 void
@@ -56,7 +58,8 @@ OpenrE2eLab::Impl::withdrawPrefix(
   requireStarted();
   if (!topology_) {
     if (options.area || !options.tags.empty() ||
-        options.type != thrift::PrefixType::LOOPBACK) {
+        options.type != thrift::PrefixType::LOOPBACK ||
+        options.attributes != PrefixAttributes{}) {
       throw std::invalid_argument("Prefix options require a topology lab");
     }
     peer(name).synthetic->withdrawPrefix(cidr);

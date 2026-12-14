@@ -33,6 +33,13 @@ materializePrefixes(
       auto entry = createPrefixEntry(toIpPrefix(prefix.prefix), prefix.type);
       entry.tags() =
           std::set<std::string>{prefix.tags.begin(), prefix.tags.end()};
+      const auto& attributes = prefix.attributes;
+      if (attributes.metrics) {
+        entry.metrics() = *attributes.metrics;
+      }
+      entry.minNexthop().from_optional(attributes.minNextHops);
+      entry.weight().from_optional(attributes.weight);
+      entry.area_stack() = attributes.areaStack;
       auto [key, database] = createPrefixKeyAndDb(name, entry, prefix.area);
       auto [_, withdrawal] =
           createPrefixKeyAndDb(name, entry, prefix.area, /*withdraw=*/true);

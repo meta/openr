@@ -24,11 +24,28 @@ class OpenrConfig;
 
 namespace openr::e2e {
 enum class NodeKind { REAL, SYNTHETIC };
+
+struct PrefixAttributes {
+  std::optional<thrift::PrefixMetrics> metrics;
+  std::optional<int64_t> minNextHops;
+  std::optional<int64_t> weight;
+  std::vector<std::string> areaStack;
+
+  bool operator==(const PrefixAttributes&) const = default;
+};
+
 struct PrefixSpec {
   folly::CIDRNetwork prefix;
   thrift::PrefixType type{thrift::PrefixType::LOOPBACK};
   std::string area;
   std::vector<std::string> tags;
+  PrefixAttributes attributes{};
+
+  bool
+  matchesKey(
+      const folly::CIDRNetwork& network, const std::string& areaId) const {
+    return prefix == network && area == areaId;
+  }
 };
 struct NodeSpec {
   std::string name;
@@ -50,6 +67,7 @@ struct PrefixOptions {
   std::optional<std::string> area;
   thrift::PrefixType type{thrift::PrefixType::LOOPBACK};
   std::vector<std::string> tags;
+  PrefixAttributes attributes{};
 };
 struct LinkEndpointSpec {
   std::string nodeName;

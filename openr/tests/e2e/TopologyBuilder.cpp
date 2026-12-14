@@ -107,7 +107,8 @@ TopologyBuilder::prefix(
           std::move(network),
           options.type,
           std::move(area),
-          std::move(options.tags)});
+          std::move(options.tags),
+          std::move(options.attributes)});
   return *this;
 }
 

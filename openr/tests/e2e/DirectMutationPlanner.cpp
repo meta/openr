@@ -41,12 +41,6 @@ addVirtualNetworkAction(
   }
 }
 
-bool
-samePrefix(const PrefixSpec& first, const PrefixSpec& second) {
-  return first.prefix == second.prefix && first.area == second.area &&
-      first.type == second.type;
-}
-
 void
 planPrefixes(
     std::vector<DirectAction>& actions,
@@ -58,9 +52,10 @@ planPrefixes(
   for (const auto& prefix : after.prefixes) {
     const auto old = std::find_if(
         before.prefixes.begin(), before.prefixes.end(), [&](const auto& item) {
-          return samePrefix(item, prefix);
+          return item.matchesKey(prefix.prefix, prefix.area);
         });
-    if (old == before.prefixes.end() || old->tags != prefix.tags) {
+    if (old == before.prefixes.end() || old->type != prefix.type ||
+        old->tags != prefix.tags || old->attributes != prefix.attributes) {
       actions.push_back(
           {DirectActionTarget::NODE,
            after.name,
@@ -70,7 +65,7 @@ planPrefixes(
   for (const auto& prefix : before.prefixes) {
     const auto current = std::find_if(
         after.prefixes.begin(), after.prefixes.end(), [&](const auto& item) {
-          return samePrefix(item, prefix);
+          return item.matchesKey(prefix.prefix, prefix.area);
         });
     if (current == after.prefixes.end()) {
       actions.push_back(

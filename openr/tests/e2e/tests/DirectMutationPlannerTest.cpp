@@ -37,6 +37,25 @@ TEST(DirectMutationPlannerTest, Plan_DirectionalLatency_TargetsVirtualNetwork) {
   EXPECT_EQ(std::chrono::milliseconds{17}, latency.latency);
 }
 
+TEST(DirectMutationPlannerTest, Plan_PrefixTypeReplacement_AdvertisesOnce) {
+  const auto before = TopologyBuilder{"replace-prefix-type"}
+                          .realNode("r1")
+                          .prefix("r1", "10.0.0.0/24")
+                          .build();
+  auto replacement = before.node("r1").prefixes.front();
+  replacement.type = thrift::PrefixType::BGP;
+  const auto changed =
+      TopologyMutator::apply(before, {AdvertisePrefix{"r1", replacement}});
+
+  const auto actions = planDirectMutations(before, changed.topology);
+
+  ASSERT_EQ(1, actions.size());
+  const auto* advertisement =
+      std::get_if<AdvertisePrefix>(&actions.front().mutation);
+  ASSERT_NE(nullptr, advertisement);
+  EXPECT_EQ(replacement.type, advertisement->prefix.type);
+}
+
 TEST(DirectMutationPlannerTest, Plan_WithdrawPrefix_PreservesPrefixType) {
   PrefixOptions prefix;
   prefix.area = "0";

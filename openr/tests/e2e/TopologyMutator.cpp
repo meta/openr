@@ -128,16 +128,25 @@ TopologyMutator::apply(
             node(nodes, change.node).overloaded = change.overloaded;
             mark(change.node);
           } else if constexpr (std::is_same_v<T, AdvertisePrefix>) {
-            node(nodes, change.node).prefixes.push_back(change.prefix);
+            auto& prefixes = node(nodes, change.node).prefixes;
+            const auto existing = std::find_if(
+                prefixes.begin(), prefixes.end(), [&](const auto& prefix) {
+                  return prefix.matchesKey(
+                      change.prefix.prefix, change.prefix.area);
+                });
+            if (existing == prefixes.end()) {
+              prefixes.push_back(change.prefix);
+            } else {
+              *existing = change.prefix;
+            }
             mark(change.node);
           } else if constexpr (std::is_same_v<T, WithdrawPrefix>) {
             auto& prefixes = node(nodes, change.node).prefixes;
             const auto it = std::find_if(
                 prefixes.begin(), prefixes.end(), [&](const auto& prefix) {
-                  return prefix.prefix == change.prefix &&
-                      prefix.area == change.area && prefix.type == change.type;
+                  return prefix.matchesKey(change.prefix, change.area);
                 });
-            if (it == prefixes.end()) {
+            if (it == prefixes.end() || it->type != change.type) {
               throw TopologyError("prefix withdrawal did not match a prefix");
             }
             prefixes.erase(it);
