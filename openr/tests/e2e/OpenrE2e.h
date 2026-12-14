@@ -47,6 +47,9 @@ class OpenrE2eLab final {
   void advertiseLocalPrefix(const std::string& cidr);
   void withdrawLocalPrefix(const std::string& cidr);
   void setLinkUp(const std::string& peer, bool isUp);
+  void setInterfaceAddress(
+      const std::string& peer, const std::string& address, bool isPresent);
+  void restartPeerDiscovery(const std::string& peer);
   void setLinkState(const std::string& link, bool isUp);
   void setPeerState(const std::string& node, bool isUp);
   void beginPeerGracefulRestart(const std::string& peer);

@@ -55,6 +55,9 @@ class OpenrE2eLab::Impl final {
   void advertiseLocalPrefix(const std::string& cidr);
   void withdrawLocalPrefix(const std::string& cidr);
   void setLinkUp(const std::string& peer, bool isUp);
+  void setInterfaceAddress(
+      const std::string& peer, const std::string& address, bool isPresent);
+  void restartPeerDiscovery(const std::string& peer);
   void setPeerState(const std::string& node, bool isUp);
   void restartFibService();
   void setFibServiceAvailable(bool isAvailable);

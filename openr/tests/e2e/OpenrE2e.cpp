@@ -250,6 +250,30 @@ OpenrE2eLab::pauseFibProcessingForTest(std::chrono::milliseconds timeout) {
 }
 
 void
+OpenrE2eLab::Impl::setInterfaceAddress(
+    const std::string& name, const std::string& address, bool isPresent) {
+  requireStarted();
+  platform_.setAddress(peer(name).dutIfName, address, isPresent);
+}
+
+void
+OpenrE2eLab::setInterfaceAddress(
+    const std::string& name, const std::string& address, bool isPresent) {
+  impl_->setInterfaceAddress(name, address, isPresent);
+}
+
+void
+OpenrE2eLab::Impl::restartPeerDiscovery(const std::string& name) {
+  requireStarted();
+  peer(name).synthetic->setOperational(/*operational=*/true);
+}
+
+void
+OpenrE2eLab::restartPeerDiscovery(const std::string& name) {
+  impl_->restartPeerDiscovery(name);
+}
+
+void
 OpenrE2eLab::Impl::setPeerSparkRestart(
     const std::string& name, bool restarting) {
   requireStarted();
