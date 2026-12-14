@@ -620,6 +620,23 @@ TEST_F(ScaleTestServerHandlerTest, StreamExpectationRequiresRunningClients) {
       thrift::StreamClientError);
 }
 
+TEST_F(
+    ScaleTestServerHandlerTest, InitialSnapshotRequiresConfiguredSubscriber) {
+  thrift::StreamInitialSnapshot snapshot;
+  EXPECT_THROW(
+      client_->sync_getInitialStreamSnapshot(snapshot, 0),
+      thrift::StreamClientError);
+
+  auto config = makeRefusedStreamClientsConfig();
+  config.subscribers()->at(0).captureInitialSnapshot() = true;
+  client_->sync_startStreamClients(config);
+  EXPECT_THROW(
+      client_->sync_getInitialStreamSnapshot(snapshot, 1),
+      thrift::StreamClientError);
+  client_->sync_getInitialStreamSnapshot(snapshot, 0);
+  EXPECT_EQ(thrift::StreamInitialSnapshotStatus::PENDING, *snapshot.status());
+}
+
 TEST_F(ScaleTestServerHandlerTest, StopStreamClientsEndsClients) {
   client_->sync_startStreamClients(makeRefusedStreamClientsConfig());
 

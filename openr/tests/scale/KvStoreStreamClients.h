@@ -71,6 +71,7 @@ class KvStoreStreamClients {
   void change(const thrift::StreamSubscriberChange& change);
 
   thrift::StreamClientsStats getStats() const;
+  thrift::StreamInitialSnapshot getInitialSnapshot(int32_t subscriberId) const;
 
   // One observation slot per subscriber. A new arm replaces a terminal slot.
   int64_t armExpectation(const thrift::StreamExpectation& spec);

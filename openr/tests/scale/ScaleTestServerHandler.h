@@ -115,6 +115,8 @@ class ScaleTestServerHandler
       std::unique_ptr<thrift::StreamSubscriberChange> change) override;
   void sync_stopStreamClients() override;
   void sync_getStreamClientsStats(thrift::StreamClientsStats& out) override;
+  void sync_getInitialStreamSnapshot(
+      thrift::StreamInitialSnapshot& out, int32_t subscriberId) override;
   int64_t sync_armStreamExpectation(
       std::unique_ptr<thrift::StreamExpectation> spec) override;
   thrift::StreamExpectationStatus sync_getStreamExpectationStatus(

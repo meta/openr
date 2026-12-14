@@ -177,6 +177,16 @@ struct StreamSubscriberGroup {
   8: i32 reconnectDelayMs = 2000;
   // Start without reads, as StreamSubscriberChange.stalled.
   9: bool stalled = false;
+  // KeyDumpParams.originatorIds and oper combine with keyPrefixes.
+  // Unset filterOperator uses the DUT's default.
+  10: set<string> originatorIds;
+  11: optional KvStore.FilterOperator filterOperator;
+  // Keep key metadata and omit application payloads from both responses.
+  12: bool doNotPublishValue = false;
+  // Retain the first successful snapshot, including an empty snapshot.
+  // Up to 16 subscribers can capture. Each can retain up to 64 publications,
+  // 1024 keys (including expired keys), and 1 MiB in Compact serialized size.
+  13: bool captureInitialSnapshot = false;
 }
 
 // Identical pollers on getKvStoreKeyValsFilteredArea.
@@ -293,6 +303,18 @@ struct StreamClientsStats {
   1: bool running;
   2: list<StreamSubscriberStats> subscribers;
   3: list<StreamPollerStats> pollers;
+}
+
+enum StreamInitialSnapshotStatus {
+  PENDING = 0,
+  CAPTURED = 1,
+  LIMIT_EXCEEDED = 2,
+}
+
+struct StreamInitialSnapshot {
+  1: StreamInitialSnapshotStatus status = StreamInitialSnapshotStatus.PENDING;
+  // Set only on success. Contains all areas and entries returned by the DUT.
+  2: list<KvStore.Publication> publications;
 }
 
 // An exact, future publication on one live KvStore subscription.
@@ -619,6 +641,10 @@ service ScaleTestServer {
   void stopStreamClients() throws (1: StreamClientError notStarted);
   // running is false when no stream clients run.
   StreamClientsStats getStreamClientsStats();
+  // Read the saved snapshot for a subscriber with captureInitialSnapshot.
+  StreamInitialSnapshot getInitialStreamSnapshot(1: i32 subscriberId) throws (
+    1: StreamClientError invalid,
+  );
 
   // Arm before the lab trigger. Returns an id for this subscription slot.
   i64 armStreamExpectation(1: StreamExpectation spec) throws (

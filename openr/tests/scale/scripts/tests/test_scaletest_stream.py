@@ -23,6 +23,8 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamEventKind,
     StreamExpectation,
     StreamExpectationStatus,
+    StreamInitialSnapshot,
+    StreamInitialSnapshotStatus,
     StreamPollerGroup,
     StreamPollerStats,
     StreamSubscriberChange,
@@ -37,9 +39,12 @@ from openr.tests.scale.scripts.scaletest_stream import (
     build_stream_config,
     cmd_stream_arm_expect,
     cmd_stream_expect,
+    cmd_stream_snapshot,
     format_stream_stats,
     run_scenario,
 )
+from openr.thrift.KvStore.thrift_types import FilterOperator, Publication, Value
+from thrift.python.serializer import deserialize, Protocol
 
 
 class BuildStreamConfigTest(unittest.TestCase):
@@ -56,6 +61,10 @@ class BuildStreamConfigTest(unittest.TestCase):
                     "bufferSize": 0,
                     "reconnectDelayMs": -1,
                     "stalled": True,
+                    "originatorIds": ["node1", "node2"],
+                    "filterOperator": "AND",
+                    "doNotPublishValue": True,
+                    "captureInitialSnapshot": True,
                 }
             ],
             "pollers": [
@@ -74,6 +83,10 @@ class BuildStreamConfigTest(unittest.TestCase):
                     bufferSize=0,
                     reconnectDelayMs=-1,
                     stalled=True,
+                    originatorIds={"node1", "node2"},
+                    filterOperator=FilterOperator.AND,
+                    doNotPublishValue=True,
+                    captureInitialSnapshot=True,
                 )
             ],
             pollers=[
@@ -102,6 +115,38 @@ class BuildStreamConfigTest(unittest.TestCase):
         # A bare scalar would become one key prefix per character.
         with self.assertRaisesRegex(ValueError, r"subscribers\[0\]\.keyPrefixes"):
             build_stream_config({"subscribers": [{"keyPrefixes": "adj:"}]})
+
+    def test_unknown_filter_operator_raises(self) -> None:
+        with self.assertRaisesRegex(ValueError, "expected AND or OR"):
+            build_stream_config({"subscribers": [{"filterOperator": "XOR"}]})
+
+
+class StreamInitialSnapshotTest(later.unittest.TestCase):
+    async def test_prints_exact_snapshot(self) -> None:
+        client = AsyncMock()
+        snapshot = StreamInitialSnapshot(
+            status=StreamInitialSnapshotStatus.CAPTURED,
+            publications=[
+                Publication(
+                    area="0",
+                    keyVals={
+                        "test:key": Value(
+                            version=3, originatorId="node1", value=b"\x00\xff"
+                        )
+                    },
+                )
+            ],
+        )
+        client.getInitialStreamSnapshot.return_value = snapshot
+        args = _parse_args(["stream-snapshot", "--subscriber", "2"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(0, await cmd_stream_snapshot(client, args))
+        client.getInitialStreamSnapshot.assert_awaited_once_with(2)
+        self.assertEqual(
+            snapshot,
+            deserialize(StreamInitialSnapshot, out.getvalue().encode(), Protocol.JSON),
+        )
 
 
 class StreamExpectationTest(later.unittest.TestCase):

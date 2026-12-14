@@ -65,6 +65,7 @@ struct StreamSubscriber {
     folly::CancellationSource reconnect;
     bool live{false};
     std::set<std::string> snapshotAreas;
+    std::optional<thrift::StreamInitialSnapshot> initialSnapshot;
     std::optional<Observation> observation;
   };
 
@@ -96,6 +97,7 @@ using detail::StreamSubscriber;
 using thrift::StreamEndReason;
 using thrift::StreamEventKind;
 using thrift::StreamExpectationStatus;
+using thrift::StreamInitialSnapshotStatus;
 using thrift::StreamSubscriberState;
 using Clock = std::chrono::steady_clock;
 using Notify = std::function<void()>;
@@ -107,6 +109,10 @@ constexpr std::chrono::milliseconds kCountersTimeout{10000};
 // Upper bound of one wait for a change, a reconnect request or a stop.
 constexpr std::chrono::hours kIdleWait{1};
 constexpr size_t kMaxIoThreads{8};
+constexpr int64_t kMaxInitialSnapshotSubscribers{16};
+constexpr size_t kMaxInitialSnapshotPublications{64};
+constexpr int64_t kMaxInitialSnapshotKeys{1024};
+constexpr int64_t kMaxInitialSnapshotBytes{1 << 20};
 constexpr std::string_view kSenderIdToken{"{id}"};
 
 /*
@@ -168,10 +174,26 @@ validateConfig(const thrift::StreamClientsConfig& config) {
     throw std::invalid_argument(
         fmt::format("dut.port must be in 1-65535 (got {})", *dut.port()));
   }
+  int64_t initialSnapshotSubscribers{0};
   for (const auto& group : *config.subscribers()) {
     requireNonNegative(*group.count(), "subscribers.count");
     requireNonNegative(*group.readDelayMs(), "subscribers.readDelayMs");
     requireNonNegative(*group.bufferSize(), "subscribers.bufferSize");
+    if (group.filterOperator().has_value() &&
+        *group.filterOperator() != thrift::FilterOperator::AND &&
+        *group.filterOperator() != thrift::FilterOperator::OR) {
+      throw std::invalid_argument(
+          "subscribers.filterOperator must be AND or OR");
+    }
+    if (*group.captureInitialSnapshot()) {
+      initialSnapshotSubscribers += *group.count();
+    }
+  }
+  if (initialSnapshotSubscribers > kMaxInitialSnapshotSubscribers) {
+    throw std::invalid_argument(
+        fmt::format(
+            "captureInitialSnapshot supports at most {} subscribers",
+            kMaxInitialSnapshotSubscribers));
   }
   for (const auto& group : *config.pollers()) {
     requireNonNegative(*group.count(), "pollers.count");
@@ -337,8 +359,10 @@ recordEnd(
 void
 recordSnapshot(
     StreamSubscriber& sub,
-    const std::vector<thrift::Publication>& snapshot,
+    std::vector<thrift::Publication>& snapshot,
     int64_t latencyMs,
+    const folly::CancellationToken& cancel,
+    const folly::CancellationToken& reconnect,
     const Notify& notify) {
   int64_t bytes{0};
   int64_t keys{0};
@@ -346,6 +370,29 @@ recordSnapshot(
     bytes += serializedSize(pub);
     keys += numKeys(pub);
   }
+  sub.control.withWLock([&](auto& control) {
+    if (cancel.isCancellationRequested() ||
+        reconnect != control.reconnect.getToken()) {
+      return;
+    }
+    control.snapshotAreas.clear();
+    for (const auto& pub : snapshot) {
+      control.snapshotAreas.insert(*pub.area());
+    }
+    control.live = true;
+    auto& captured = control.initialSnapshot;
+    if (!captured ||
+        *captured->status() != StreamInitialSnapshotStatus::PENDING) {
+      return;
+    }
+    if (snapshot.size() > kMaxInitialSnapshotPublications ||
+        keys > kMaxInitialSnapshotKeys || bytes > kMaxInitialSnapshotBytes) {
+      captured->status() = StreamInitialSnapshotStatus::LIMIT_EXCEEDED;
+      return;
+    }
+    captured->publications() = std::move(snapshot);
+    captured->status() = StreamInitialSnapshotStatus::CAPTURED;
+  });
   updateStats(sub.stats, notify, [&](auto& stats) {
     stats.subscriptions() = stats.subscriptions().value() + 1;
     stats.snapshotBytes() = bytes;
@@ -447,20 +494,9 @@ subscribeOnce(
     recordEnd(sub, response.exception(), notify);
     co_return;
   }
-  recordSnapshot(sub, response->response, elapsedMs(start), notify);
-
   auto stream = std::move(response->stream).toAsyncGenerator();
-  sub.control.withWLock([&](auto& control) {
-    if (cancel.isCancellationRequested() ||
-        reconnect != control.reconnect.getToken()) {
-      return;
-    }
-    control.snapshotAreas.clear();
-    for (const auto& pub : response->response) {
-      control.snapshotAreas.insert(*pub.area());
-    }
-    control.live = true;
-  });
+  recordSnapshot(
+      sub, response->response, elapsedMs(start), cancel, reconnect, notify);
   while (co_await waitWhileStalled(sub, cancel, notify)) {
     auto message = co_await folly::coro::co_awaitTry(
         folly::coro::co_withCancellation(cancel, stream.next()));
@@ -574,7 +610,12 @@ makeSubscriber(int32_t id, const thrift::StreamSubscriberGroup& group) {
   auto sub = std::make_unique<StreamSubscriber>();
   sub->id = id;
   sub->filter.keys() = *group.keyPrefixes();
+  sub->filter.originatorIds() = *group.originatorIds();
+  if (group.filterOperator().has_value()) {
+    sub->filter.oper() = *group.filterOperator();
+  }
   sub->filter.ignoreTtl() = *group.ignoreTtl();
+  sub->filter.doNotPublishValue() = *group.doNotPublishValue();
   if (group.senderId().has_value()) {
     sub->filter.senderId() = expandSenderId(*group.senderId(), id);
   }
@@ -584,6 +625,9 @@ makeSubscriber(int32_t id, const thrift::StreamSubscriberGroup& group) {
     control.readDelayMs = *group.readDelayMs();
     control.bufferSize = *group.bufferSize();
     control.stalled = *group.stalled();
+    if (*group.captureInitialSnapshot()) {
+      control.initialSnapshot.emplace();
+    }
   });
   sub->stats.withWLock([&](auto& stats) {
     stats.id() = id;
@@ -757,11 +801,17 @@ KvStoreStreamClients::armExpectation(const thrift::StreamExpectation& spec) {
     throw std::invalid_argument(
         "Subscriber snapshot does not include the area");
   }
+  if (*spec.kind() == StreamEventKind::UPDATE &&
+      *sub.filter.doNotPublishValue()) {
+    throw std::invalid_argument(
+        "An UPDATE expectation requires a subscriber that receives values");
+  }
   if (*spec.absent() &&
       (!control->snapshotAreas.contains(*spec.area()) ||
-       !sub.filter.keys()->empty())) {
+       !sub.filter.keys()->empty() || !sub.filter.originatorIds()->empty())) {
     throw std::invalid_argument(
-        "An absence check requires an area in the snapshot and no key filter");
+        "An absence check requires an area in the snapshot and no key or "
+        "originator filter");
   }
   expireObservation(sub, *control);
   if (control->observation &&
@@ -807,6 +857,20 @@ KvStoreStreamClients::getStats() const {
     out.pollers()->push_back(poller->stats.copy());
   }
   return out;
+}
+
+thrift::StreamInitialSnapshot
+KvStoreStreamClients::getInitialSnapshot(int32_t subscriberId) const {
+  if (subscriberId < 0 ||
+      static_cast<size_t>(subscriberId) >= subscribers_.size()) {
+    throw std::invalid_argument(
+        fmt::format("Unknown subscriber id {}", subscriberId));
+  }
+  auto control = subscribers_.at(subscriberId)->control.rlock();
+  if (!control->initialSnapshot) {
+    throw std::invalid_argument("Subscriber has no initial snapshot capture");
+  }
+  return *control->initialSnapshot;
 }
 
 folly::Try<std::map<std::string, int64_t>>

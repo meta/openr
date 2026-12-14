@@ -34,6 +34,7 @@
 #include <thrift/lib/cpp2/util/ScopedServerInterfaceThread.h>
 
 #include <openr/if/gen-cpp2/OpenrCtrlCpp.h>
+#include <openr/kvstore/KvStoreUtil.h>
 
 namespace openr {
 
@@ -42,6 +43,7 @@ namespace {
 using thrift::StreamEndReason;
 using thrift::StreamEventKind;
 using thrift::StreamExpectationStatus;
+using thrift::StreamInitialSnapshotStatus;
 using thrift::StreamSubscriberState;
 using StatsPredicate = std::function<bool(const thrift::StreamClientsStats&)>;
 
@@ -100,7 +102,24 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
         apache::thrift::ServerStream<thrift::Publication>::createPublisher(
             [this] { streamEnded_.post(); });
     state->publishers.emplace_back(std::move(publisher));
-    co_return {{snapshot_}, std::move(stream)};
+    if (!state->initialPublications) {
+      co_return {{snapshot_}, std::move(stream)};
+    }
+    const KvStoreFilters matcher(
+        *filter->keys(),
+        *filter->originatorIds(),
+        filter->oper().value_or(thrift::FilterOperator::AND));
+    std::vector<thrift::Publication> snapshot;
+    for (const auto& pub : *state->initialPublications) {
+      if (areas->empty() || areas->contains(*pub.area())) {
+        snapshot.push_back(dumpAllWithFilters(
+            *pub.area(),
+            *pub.keyVals(),
+            matcher,
+            *filter->doNotPublishValue()));
+      }
+    }
+    co_return {std::move(snapshot), std::move(stream)};
   }
 
   folly::coro::Task<std::unique_ptr<thrift::Publication>>
@@ -122,6 +141,11 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   void
   setRejects(int rejects) {
     state_.wlock()->rejects = rejects;
+  }
+
+  void
+  setInitialPublications(std::vector<thrift::Publication> pubs) {
+    state_.wlock()->initialPublications = std::move(pubs);
   }
 
   void
@@ -183,6 +207,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
  private:
   struct State {
     int rejects{0};
+    std::optional<std::vector<thrift::Publication>> initialPublications;
     std::vector<std::optional<Publisher>> publishers;
     std::vector<thrift::KeyDumpParams> subscribeFilters;
     std::vector<std::set<std::string>> subscribeAreas;
@@ -364,6 +389,122 @@ TEST_F(KvStoreStreamClientsTest, CountsSnapshotAndMessages) {
       *stats.bytesReceived());
   EXPECT_EQ(3, *stats.keysReceived());
   EXPECT_EQ(StreamSubscriberState::STREAMING, *stats.state());
+  EXPECT_THROW(clients_->getInitialSnapshot(0), std::invalid_argument);
+}
+
+TEST_F(KvStoreStreamClientsTest, CapturesFilteredInitialSnapshots) {
+  startServer();
+  auto first =
+      makePublication({"test:alpha", "test:beta", "other:alpha", "other:beta"});
+  first.keyVals()->at("test:beta").originatorId() = "node2";
+  first.keyVals()->at("other:beta").originatorId() = "node2";
+  first.keyVals()->at("test:alpha").ttlVersion() = 4;
+  auto second = makePublication({"test:other-area"});
+  second.area() = "1";
+  fake_->setInitialPublications({first, second});
+
+  auto allMatches = makeSubscriberGroup();
+  allMatches.areas() = {"0", "1"};
+  allMatches.captureInitialSnapshot() = true;
+  allMatches.keyPrefixes() = {"^test:"};
+  allMatches.originatorIds() = {"node1"};
+  allMatches.filterOperator() = thrift::FilterOperator::AND;
+  auto anyMatch = allMatches;
+  anyMatch.areas() = {"0"};
+  anyMatch.filterOperator() = thrift::FilterOperator::OR;
+  anyMatch.doNotPublishValue() = true;
+  auto config = makeConfig(allMatches);
+  config.subscribers()->push_back(anyMatch);
+  auto originatorOnly = makeSubscriberGroup();
+  originatorOnly.originatorIds() = {"node1"};
+  config.subscribers()->push_back(originatorOnly);
+  startClients(config);
+  ASSERT_TRUE(waitForSubscriptions(0, 1));
+  ASSERT_TRUE(waitForSubscriptions(1, 1));
+
+  auto expectedAnd = first;
+  expectedAnd.keyVals()->erase("test:beta");
+  expectedAnd.keyVals()->erase("other:alpha");
+  expectedAnd.keyVals()->erase("other:beta");
+  const auto andSnapshot = clients_->getInitialSnapshot(0);
+  EXPECT_EQ(StreamInitialSnapshotStatus::CAPTURED, *andSnapshot.status());
+  EXPECT_EQ(
+      (std::vector<thrift::Publication>{expectedAnd, second}),
+      *andSnapshot.publications());
+
+  auto expectedOr = first;
+  expectedOr.keyVals()->erase("other:beta");
+  for (auto& [key, value] : *expectedOr.keyVals()) {
+    value.value().reset();
+  }
+  const auto orSnapshot = clients_->getInitialSnapshot(1);
+  EXPECT_EQ(StreamInitialSnapshotStatus::CAPTURED, *orSnapshot.status());
+  EXPECT_EQ(
+      std::vector<thrift::Publication>{expectedOr}, *orSnapshot.publications());
+
+  ASSERT_TRUE(waitForStreaming(2));
+  auto spec = expectation();
+  spec.subscriberId() = 2;
+  spec.absent() = true;
+  EXPECT_THROW(clients_->armExpectation(spec), std::invalid_argument);
+  ASSERT_TRUE(waitForStreaming(1));
+  spec.subscriberId() = 1;
+  spec.absent() = false;
+  EXPECT_THROW(clients_->armExpectation(spec), std::invalid_argument);
+}
+
+TEST_F(KvStoreStreamClientsTest, RetainsFirstSuccessfulSnapshot) {
+  startServer();
+  fake_->setRejects(1);
+  auto group = makeSubscriberGroup();
+  group.captureInitialSnapshot() = true;
+  group.reconnectDelayMs() = -1;
+  startClients(makeConfig(group));
+  ASSERT_TRUE(waitForSubscriber(0, [](const auto& sub) {
+    return *sub.lastEndReason() == StreamEndReason::LOADSHEDDING;
+  }));
+  EXPECT_EQ(
+      StreamInitialSnapshotStatus::PENDING,
+      *clients_->getInitialSnapshot(0).status());
+
+  auto reconnect = makeChange({0});
+  reconnect.reconnect() = true;
+  clients_->change(reconnect);
+  ASSERT_TRUE(waitForSubscriptions(0, 1));
+  const auto captured = clients_->getInitialSnapshot(0);
+  EXPECT_EQ(StreamInitialSnapshotStatus::CAPTURED, *captured.status());
+  EXPECT_EQ(
+      std::vector<thrift::Publication>{snapshot_}, *captured.publications());
+
+  fake_->setInitialPublications({makePublication({"adj:new"})});
+  clients_->change(reconnect);
+  ASSERT_TRUE(waitForSubscriptions(0, 2));
+  EXPECT_EQ(captured, clients_->getInitialSnapshot(0));
+}
+
+TEST_F(KvStoreStreamClientsTest, SnapshotLimitDoesNotInterruptSubscriber) {
+  startServer();
+  auto oversized = makePublication({"adj:large"});
+  oversized.keyVals()->at("adj:large").value() = std::string(1 << 20, 'x');
+  fake_->setInitialPublications({std::move(oversized)});
+  auto group = makeSubscriberGroup();
+  group.captureInitialSnapshot() = true;
+  startClients(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming());
+  const auto captured = clients_->getInitialSnapshot(0);
+  EXPECT_EQ(StreamInitialSnapshotStatus::LIMIT_EXCEEDED, *captured.status());
+  EXPECT_TRUE(captured.publications()->empty());
+
+  fake_->publish(0, makePublication({"adj:live"}));
+  EXPECT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+}
+
+TEST_F(KvStoreStreamClientsTest, RejectsTooManySnapshotSubscribers) {
+  startServer();
+  auto group = makeSubscriberGroup(17);
+  group.captureInitialSnapshot() = true;
+  EXPECT_THROW(startClients(makeConfig(group)), std::invalid_argument);
 }
 
 /*

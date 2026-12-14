@@ -15,6 +15,7 @@ counts as a CONNECTION end, and the client retries.
 
 Subcommands:
   stream-start --config <yaml>  Start stream subscribers and pollers.
+  stream-snapshot --subscriber  Print a saved initial KvStore snapshot.
   stream-arm-expect --config    Arm an exact publication expectation from YAML.
   stream-expect                 Report the verdict for an armed expectation.
   stream-change [options]       Change the read delay, stall, buffer size, or
@@ -43,10 +44,13 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamEventKind,
     StreamExpectation,
     StreamExpectationStatus,
+    StreamInitialSnapshotStatus,
     StreamPollerGroup,
     StreamSubscriberChange,
     StreamSubscriberGroup,
 )
+from openr.thrift.KvStore.thrift_types import FilterOperator
+from thrift.python.serializer import Protocol, serialize
 
 # DUT counters of the Open/R KvStore stream protections.
 DEFAULT_COUNTER_REGEX = r"^subscribers\.kvstore"
@@ -65,6 +69,13 @@ def _str_list(value: Any) -> list[str]:
     return [str(v) for v in value]
 
 
+def _filter_operator(value: Any) -> FilterOperator:
+    try:
+        return FilterOperator[str(value).upper()]
+    except KeyError as ex:
+        raise ValueError("expected AND or OR") from ex
+
+
 _SUBSCRIBER_FIELDS: dict[str, Callable[[Any], Any]] = {
     "count": int,
     "keyPrefixes": _str_list,
@@ -75,6 +86,10 @@ _SUBSCRIBER_FIELDS: dict[str, Callable[[Any], Any]] = {
     "bufferSize": int,
     "reconnectDelayMs": int,
     "stalled": bool,
+    "originatorIds": lambda v: set(_str_list(v)),
+    "filterOperator": _filter_operator,
+    "doNotPublishValue": bool,
+    "captureInitialSnapshot": bool,
 }
 
 _POLLER_FIELDS: dict[str, Callable[[Any], Any]] = {
@@ -224,6 +239,12 @@ async def cmd_stream_start(client: Any, args: argparse.Namespace) -> int:
         f"{sum(g.count for g in config.pollers)} pollers"
     )
     return 0
+
+
+async def cmd_stream_snapshot(client: Any, args: argparse.Namespace) -> int:
+    snapshot = await client.getInitialStreamSnapshot(args.subscriber)
+    print(serialize(snapshot, Protocol.JSON).decode())
+    return 0 if snapshot.status == StreamInitialSnapshotStatus.CAPTURED else 1
 
 
 def _parse_update_match(doc: Mapping[str, Any], kind: str) -> dict[str, Any]:
@@ -507,6 +528,7 @@ async def cmd_stream_scenario(client: Any, args: argparse.Namespace) -> int:
 def stream_handlers() -> dict[str, Handler]:
     return {
         "stream-start": cmd_stream_start,
+        "stream-snapshot": cmd_stream_snapshot,
         "stream-arm-expect": cmd_stream_arm_expect,
         "stream-expect": cmd_stream_expect,
         "stream-change": cmd_stream_change,
@@ -521,6 +543,11 @@ def add_stream_parsers(sub: Any) -> None:
         "stream-start", help="Start KvStore stream clients from a YAML config"
     )
     p_start.add_argument("--config", required=True, help="Path to YAML config file")
+
+    p_snapshot = sub.add_parser(
+        "stream-snapshot", help="Print an initial KvStore snapshot as JSON"
+    )
+    p_snapshot.add_argument("--subscriber", type=int, required=True)
 
     p_arm = sub.add_parser("stream-arm-expect", help="Arm a live KvStore expectation")
     p_arm.add_argument("--config", required=True, help="Path to expectation YAML")
