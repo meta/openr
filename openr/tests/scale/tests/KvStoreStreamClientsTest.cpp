@@ -7,9 +7,11 @@
 
 #include <openr/tests/scale/KvStoreStreamClients.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -102,6 +104,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
         apache::thrift::ServerStream<thrift::Publication>::createPublisher(
             [this] { streamEnded_.post(); });
     state->publishers.emplace_back(std::move(publisher));
+    state->publisherSenderIds.push_back(filter->senderId().value_or(""));
     if (!state->initialPublications) {
       co_return {{snapshot_}, std::move(stream)};
     }
@@ -184,6 +187,19 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     return streamEnded_.try_wait_for(kWaitTimeout);
   }
 
+  size_t
+  streamIndex(const std::string& senderId) const {
+    auto state = state_.rlock();
+    const auto it = std::find(
+        state->publisherSenderIds.begin(),
+        state->publisherSenderIds.end(),
+        senderId);
+    if (it == state->publisherSenderIds.end()) {
+      throw std::out_of_range("Unknown publisher sender id: " + senderId);
+    }
+    return std::distance(state->publisherSenderIds.begin(), it);
+  }
+
   std::vector<thrift::KeyDumpParams>
   subscribeFilters() const {
     return state_.rlock()->subscribeFilters;
@@ -209,6 +225,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     int rejects{0};
     std::optional<std::vector<thrift::Publication>> initialPublications;
     std::vector<std::optional<Publisher>> publishers;
+    std::vector<std::string> publisherSenderIds;
     std::vector<thrift::KeyDumpParams> subscribeFilters;
     std::vector<std::set<std::string>> subscribeAreas;
     std::vector<thrift::KeyDumpParams> pollFilters;
@@ -418,6 +435,9 @@ TEST_F(KvStoreStreamClientsTest, CapturesFilteredInitialSnapshots) {
   auto originatorOnly = makeSubscriberGroup();
   originatorOnly.originatorIds() = {"node1"};
   config.subscribers()->push_back(originatorOnly);
+  for (auto& group : *config.subscribers()) {
+    group.senderId() = "scale-{id}";
+  }
   startClients(config);
   ASSERT_TRUE(waitForSubscriptions(0, 1));
   ASSERT_TRUE(waitForSubscriptions(1, 1));
@@ -451,6 +471,16 @@ TEST_F(KvStoreStreamClientsTest, CapturesFilteredInitialSnapshots) {
   spec.subscriberId() = 1;
   spec.absent() = false;
   EXPECT_THROW(clients_->armExpectation(spec), std::invalid_argument);
+  spec.key() = "test:alpha";
+  spec.hasValue() = false;
+  spec.ttlVersion() = 4;
+  const auto metadata = clients_->armExpectation(spec);
+  fake_->publish(fake_->streamIndex("scale-1"), expectedOr);
+  ASSERT_TRUE(waitForSubscriber(
+      1, [](const auto& sub) { return *sub.messagesReceived() == 1; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::SATISFIED,
+      clients_->getExpectationStatus(1, metadata));
 }
 
 TEST_F(KvStoreStreamClientsTest, RetainsFirstSuccessfulSnapshot) {
@@ -590,6 +620,99 @@ TEST_F(KvStoreStreamClientsTest, ExpiryMakesAbsenceAssertionFail) {
   EXPECT_EQ(
       StreamExpectationStatus::UNEXPECTED_EVENT,
       clients_->getExpectationStatus(0, id));
+}
+
+TEST_F(KvStoreStreamClientsTest, MatchesValuePresenceAndTtlVersion) {
+  auto group = makeSubscriberGroup();
+  group.ignoreTtl() = false;
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForStreaming());
+
+  auto spec = expectation();
+  spec.hasValue() = false;
+  spec.ttlVersion() = 2;
+  const auto id = clients_->armExpectation(spec);
+
+  auto pub = makePublication({"adj:node1"});
+  auto& value = pub.keyVals()->at("adj:node1");
+  value.ttlVersion() = 2;
+  fake_->publish(0, pub);
+  value.value().reset();
+  value.ttlVersion() = 1;
+  fake_->publish(0, pub);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 2; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::PENDING, clients_->getExpectationStatus(0, id));
+
+  value.ttlVersion() = 2;
+  fake_->publish(0, pub);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 3; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::SATISFIED,
+      clients_->getExpectationStatus(0, id));
+}
+
+TEST_F(KvStoreStreamClientsTest, ChecksConsecutiveBatchesAfterResume) {
+  auto group = makeSubscriberGroup();
+  group.ignoreTtl() = false;
+  group.bufferSize() = 0;
+  group.stalled() = true;
+  start(makeConfig(group));
+  ASSERT_TRUE(waitForSubscriber(0, [](const auto& sub) {
+    return *sub.state() == StreamSubscriberState::STALLED;
+  }));
+
+  thrift::StreamPublicationExpectation batch;
+  batch.area() = "0";
+  thrift::StreamValueExpectation refresh;
+  refresh.hasValue() = false;
+  refresh.ttlVersion() = 2;
+  batch.keyVals() = {{"adj:node1", refresh}, {"prefix:node1", {}}};
+  thrift::StreamPublicationExpectation expiry;
+  expiry.area() = "0";
+  expiry.expiredKeys() = {"prefix:node1"};
+  thrift::StreamSequenceExpectation spec;
+  spec.subscriberId() = 0;
+  spec.publications() = {batch, expiry};
+  spec.timeoutMs() = 10000;
+
+  const auto id = clients_->armSequenceExpectation(spec);
+  EXPECT_THROW(clients_->armExpectation(expectation()), std::invalid_argument);
+  auto pub = makePublication({"adj:node1", "prefix:node1"});
+  pub.keyVals()->at("adj:node1").value().reset();
+  pub.keyVals()->at("adj:node1").ttlVersion() = 2;
+  auto expired = makePublication({});
+  expired.expiredKeys() = {"prefix:node1"};
+  fake_->publish(0, pub);
+  fake_->publish(0, expired);
+  auto resume = makeChange({0});
+  resume.stalled() = false;
+  clients_->change(resume);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 2; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::SATISFIED,
+      clients_->getExpectationStatus(0, id));
+
+  const auto wrongOrder = clients_->armSequenceExpectation(spec);
+  fake_->publish(0, expired);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 3; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::UNEXPECTED_EVENT,
+      clients_->getExpectationStatus(0, wrongOrder));
+
+  const auto extraKey = clients_->armSequenceExpectation(spec);
+  auto extra = makePublication({"adj:unexpected"});
+  pub.keyVals()->merge(*extra.keyVals());
+  fake_->publish(0, pub);
+  ASSERT_TRUE(waitForSubscriber(
+      0, [](const auto& sub) { return *sub.messagesReceived() == 4; }));
+  EXPECT_EQ(
+      StreamExpectationStatus::UNEXPECTED_EVENT,
+      clients_->getExpectationStatus(0, extraKey));
 }
 
 TEST_F(KvStoreStreamClientsTest, ReturnsDistinctVerdictsAtDeadline) {

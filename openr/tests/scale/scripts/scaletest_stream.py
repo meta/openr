@@ -16,7 +16,7 @@ counts as a CONNECTION end, and the client retries.
 Subcommands:
   stream-start --config <yaml>  Start stream subscribers and pollers.
   stream-snapshot --subscriber  Print a saved initial KvStore snapshot.
-  stream-arm-expect --config    Arm an exact publication expectation from YAML.
+  stream-arm-expect --config    Arm a publication or ordered sequence from YAML.
   stream-expect                 Report the verdict for an armed expectation.
   stream-change [options]       Change the read delay, stall, buffer size, or
                                 reconnect subscribers.
@@ -46,8 +46,11 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamExpectationStatus,
     StreamInitialSnapshotStatus,
     StreamPollerGroup,
+    StreamPublicationExpectation,
+    StreamSequenceExpectation,
     StreamSubscriberChange,
     StreamSubscriberGroup,
+    StreamValueExpectation,
 )
 from openr.thrift.KvStore.thrift_types import FilterOperator
 from thrift.python.serializer import Protocol, serialize
@@ -247,8 +250,17 @@ async def cmd_stream_snapshot(client: Any, args: argparse.Namespace) -> int:
     return 0 if snapshot.status == StreamInitialSnapshotStatus.CAPTURED else 1
 
 
+_VALUE_MATCH_FIELDS = {
+    "version",
+    "originator_id",
+    "value_hex",
+    "has_value",
+    "ttl_version",
+}
+
+
 def _parse_update_match(doc: Mapping[str, Any], kind: str) -> dict[str, Any]:
-    fields = {"version", "originator_id", "value_hex"} & doc.keys()
+    fields = _VALUE_MATCH_FIELDS & doc.keys()
     if kind == "expiry" and fields:
         raise ValueError("expiry carries only the key")
     version = doc.get("version")
@@ -257,6 +269,14 @@ def _parse_update_match(doc: Mapping[str, Any], kind: str) -> dict[str, Any]:
     originator_id = doc.get("originator_id")
     if "originator_id" in fields and not isinstance(originator_id, str):
         raise ValueError("originator_id must be a string")
+    has_value = doc.get("has_value")
+    if "has_value" in fields and type(has_value) is not bool:
+        raise ValueError("has_value must be a boolean")
+    ttl_version = doc.get("ttl_version")
+    if "ttl_version" in fields and (
+        type(ttl_version) is not int or not 0 <= ttl_version < 2**63
+    ):
+        raise ValueError("ttl_version must be a non-negative i64")
     value = None
     if "value_hex" in fields:
         value_hex = doc["value_hex"]
@@ -266,12 +286,30 @@ def _parse_update_match(doc: Mapping[str, Any], kind: str) -> dict[str, Any]:
             value = bytes.fromhex(value_hex)
         except ValueError as ex:
             raise ValueError("value_hex must be a string of hexadecimal bytes") from ex
-    return {"version": version, "originatorId": originator_id, "value": value}
+        if has_value is False:
+            raise ValueError("value_hex requires a present value")
+    return {
+        "version": version,
+        "originatorId": originator_id,
+        "value": value,
+        "hasValue": has_value,
+        "ttlVersion": ttl_version,
+    }
+
+
+def _expectation_window(doc: Mapping[str, Any]) -> tuple[int, int]:
+    subscriber = doc.get("subscriber")
+    if type(subscriber) is not int or not 0 <= subscriber < 2**31:
+        raise ValueError("subscriber must be a non-negative i32")
+    timeout_ms = doc.get("timeout_ms")
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 300_000:
+        raise ValueError("timeout_ms must be an integer in 1..300000")
+    return subscriber, timeout_ms
 
 
 def _parse_expectation(doc: Any) -> StreamExpectation:
     required = {"subscriber", "area", "key", "kind", "timeout_ms"}
-    allowed = required | {"absent", "version", "originator_id", "value_hex"}
+    allowed = required | {"absent"} | _VALUE_MATCH_FIELDS
     if not isinstance(doc, Mapping):
         raise ValueError("stream expectation must be a mapping")
     unknown = doc.keys() - allowed
@@ -279,12 +317,7 @@ def _parse_expectation(doc: Any) -> StreamExpectation:
         raise ValueError(f"unknown expectation fields: {sorted(map(str, unknown))}")
     if missing := required - doc.keys():
         raise ValueError(f"missing expectation fields: {sorted(missing)}")
-    subscriber = doc["subscriber"]
-    if type(subscriber) is not int or not 0 <= subscriber < 2**31:
-        raise ValueError("subscriber must be a non-negative i32")
-    timeout_ms = doc["timeout_ms"]
-    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 300_000:
-        raise ValueError("timeout_ms must be an integer in 1..300000")
+    subscriber, timeout_ms = _expectation_window(doc)
     for name in ("area", "key"):
         if not isinstance(doc[name], str) or not doc[name]:
             raise ValueError(f"{name} must be a nonempty string")
@@ -305,10 +338,58 @@ def _parse_expectation(doc: Any) -> StreamExpectation:
     )
 
 
+def _parse_publication_expectation(doc: Any) -> StreamPublicationExpectation:
+    if not isinstance(doc, Mapping):
+        raise ValueError("each expected publication must be a mapping")
+    if unknown := doc.keys() - {"area", "key_vals", "expired_keys"}:
+        raise ValueError(f"unknown publication fields: {sorted(map(str, unknown))}")
+    area = doc.get("area")
+    if not isinstance(area, str) or not area:
+        raise ValueError("expected publication requires a nonempty area")
+    key_vals = doc.get("key_vals", {})
+    if not isinstance(key_vals, Mapping):
+        raise ValueError("key_vals must map keys to value expectations")
+    values = {}
+    for key, match in key_vals.items():
+        if not isinstance(key, str) or not key or not isinstance(match, Mapping):
+            raise ValueError("key_vals must map nonempty string keys to mappings")
+        if unknown := match.keys() - _VALUE_MATCH_FIELDS:
+            raise ValueError(f"unknown value fields: {sorted(map(str, unknown))}")
+        values[key] = StreamValueExpectation(**_parse_update_match(match, "update"))
+    expired = doc.get("expired_keys", [])
+    if not isinstance(expired, list) or any(
+        not isinstance(key, str) or not key for key in expired
+    ):
+        raise ValueError("expired_keys must be a list of nonempty strings")
+    return StreamPublicationExpectation(
+        area=area, keyVals=values, expiredKeys=set(expired)
+    )
+
+
+def _parse_sequence_expectation(doc: Mapping[str, Any]) -> StreamSequenceExpectation:
+    if unknown := doc.keys() - {"subscriber", "timeout_ms", "publications"}:
+        raise ValueError(f"unknown sequence fields: {sorted(map(str, unknown))}")
+    subscriber, timeout_ms = _expectation_window(doc)
+    publications = doc.get("publications")
+    if not isinstance(publications, list) or not 1 <= len(publications) <= 128:
+        raise ValueError("expected 1..128 publications")
+    return StreamSequenceExpectation(
+        subscriberId=subscriber,
+        timeoutMs=timeout_ms,
+        publications=[_parse_publication_expectation(pub) for pub in publications],
+    )
+
+
 async def cmd_stream_arm_expect(client: Any, args: argparse.Namespace) -> int:
     with open(args.config) as f:
-        spec = _parse_expectation(yaml.safe_load(f))
-    print(await client.armStreamExpectation(spec), flush=True)
+        doc = yaml.safe_load(f)
+    if isinstance(doc, Mapping) and "publications" in doc:
+        observation_id = await client.armStreamSequenceExpectation(
+            _parse_sequence_expectation(doc)
+        )
+    else:
+        observation_id = await client.armStreamExpectation(_parse_expectation(doc))
+    print(observation_id, flush=True)
     return 0
 
 

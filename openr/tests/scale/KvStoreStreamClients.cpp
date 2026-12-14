@@ -18,6 +18,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 #include <fmt/format.h>
 #include <folly/CancellationToken.h>
@@ -44,11 +45,14 @@ namespace detail {
 
 struct StreamSubscriber {
   struct Observation {
+    using Spec = std::
+        variant<thrift::StreamExpectation, thrift::StreamSequenceExpectation>;
     int64_t id;
-    thrift::StreamExpectation spec;
+    Spec spec;
     std::chrono::steady_clock::time_point deadline;
     thrift::StreamExpectationStatus status{
         thrift::StreamExpectationStatus::PENDING};
+    size_t nextPublication{0};
   };
 
   /*
@@ -113,6 +117,8 @@ constexpr int64_t kMaxInitialSnapshotSubscribers{16};
 constexpr size_t kMaxInitialSnapshotPublications{64};
 constexpr int64_t kMaxInitialSnapshotKeys{1024};
 constexpr int64_t kMaxInitialSnapshotBytes{1 << 20};
+constexpr size_t kMaxExpectedPublications{128};
+constexpr size_t kMaxSequenceExpectationBytes{1 << 20};
 constexpr std::string_view kSenderIdToken{"{id}"};
 
 /*
@@ -263,13 +269,24 @@ finishObservation(
 void
 expireObservation(StreamSubscriber& sub, StreamSubscriber::Control& control) {
   if (control.observation && Clock::now() >= control.observation->deadline) {
+    const auto* event =
+        std::get_if<thrift::StreamExpectation>(&control.observation->spec);
     finishObservation(
         sub,
         control,
-        *control.observation->spec.absent()
-            ? StreamExpectationStatus::SATISFIED
-            : StreamExpectationStatus::TIMED_OUT);
+        event && *event->absent() ? StreamExpectationStatus::SATISFIED
+                                  : StreamExpectationStatus::TIMED_OUT);
   }
+}
+
+template <typename Spec>
+bool
+matchesValue(const Spec& spec, const thrift::Value& value) {
+  return spec.hasValue().value_or(true) == value.value().has_value() &&
+      (!spec.version() || *spec.version() == *value.version()) &&
+      (!spec.originatorId() || *spec.originatorId() == *value.originatorId()) &&
+      (!spec.ttlVersion() || *spec.ttlVersion() == *value.ttlVersion()) &&
+      (!spec.value() || (value.value() && *spec.value() == *value.value()));
 }
 
 bool
@@ -284,15 +301,31 @@ matchesPublication(
         expired.end();
   }
   const auto it = pub.keyVals()->find(*spec.key());
-  if (it == pub.keyVals()->end()) {
+  return it != pub.keyVals()->end() && matchesValue(spec, it->second);
+}
+
+bool
+matchesPublication(
+    const thrift::StreamPublicationExpectation& expected,
+    const thrift::Publication& actual) {
+  if (*actual.area() != *expected.area() ||
+      actual.keyVals()->size() != expected.keyVals()->size() ||
+      actual.expiredKeys()->size() != expected.expiredKeys()->size()) {
     return false;
   }
-  const auto& value = it->second;
-  return value.value().has_value() &&
-      (!spec.version().has_value() || *spec.version() == *value.version()) &&
-      (!spec.originatorId().has_value() ||
-       *spec.originatorId() == *value.originatorId()) &&
-      (!spec.value().has_value() || *spec.value() == *value.value());
+  if (*expected.expiredKeys() !=
+      std::set<std::string>(
+          actual.expiredKeys()->begin(), actual.expiredKeys()->end())) {
+    return false;
+  }
+  return std::all_of(
+      expected.keyVals()->begin(),
+      expected.keyVals()->end(),
+      [&](const auto& entry) {
+        const auto it = actual.keyVals()->find(entry.first);
+        return it != actual.keyVals()->end() &&
+            matchesValue(entry.second, it->second);
+      });
 }
 
 void
@@ -302,19 +335,103 @@ observeMessage(StreamSubscriber& sub, const thrift::Publication& pub) {
     return;
   }
   auto control = sub.control.wlock();
-  const auto& observation = control->observation;
+  auto& observation = control->observation;
   if (!observation || observation->id != id ||
       observation->status != StreamExpectationStatus::PENDING ||
       Clock::now() >= observation->deadline) {
     return;
   }
-  if (matchesPublication(observation->spec, pub)) {
-    finishObservation(
-        sub,
-        *control,
-        *observation->spec.absent() ? StreamExpectationStatus::UNEXPECTED_EVENT
-                                    : StreamExpectationStatus::SATISFIED);
+  if (const auto* event =
+          std::get_if<thrift::StreamExpectation>(&observation->spec)) {
+    if (matchesPublication(*event, pub)) {
+      finishObservation(
+          sub,
+          *control,
+          *event->absent() ? StreamExpectationStatus::UNEXPECTED_EVENT
+                           : StreamExpectationStatus::SATISFIED);
+    }
+    return;
   }
+  const auto& publications =
+      *std::get<thrift::StreamSequenceExpectation>(observation->spec)
+           .publications();
+  if (!matchesPublication(publications.at(observation->nextPublication), pub)) {
+    finishObservation(sub, *control, StreamExpectationStatus::UNEXPECTED_EVENT);
+  } else if (++observation->nextPublication == publications.size()) {
+    finishObservation(sub, *control, StreamExpectationStatus::SATISFIED);
+  }
+}
+
+void
+validateObservationTimeout(int32_t timeoutMs) {
+  if (timeoutMs < 1 || timeoutMs > 300000) {
+    throw std::invalid_argument("timeoutMs must be in 1..300000");
+  }
+}
+
+template <typename Spec>
+void
+validateValueMatch(const Spec& spec) {
+  if (spec.version() && *spec.version() <= 0) {
+    throw std::invalid_argument("version must be positive");
+  }
+  if (spec.ttlVersion() && *spec.ttlVersion() < 0) {
+    throw std::invalid_argument("ttlVersion must not be negative");
+  }
+  if (spec.value() && !spec.hasValue().value_or(true)) {
+    throw std::invalid_argument("A value match requires hasValue to be true");
+  }
+}
+
+template <typename Spec>
+void
+validateValueFilter(
+    const StreamSubscriber& sub, const Spec& spec, bool absent) {
+  const auto hasValue = spec.hasValue().value_or(true);
+  if (hasValue && *sub.filter.doNotPublishValue()) {
+    throw std::invalid_argument(
+        "A present value requires a subscriber that receives values");
+  }
+  if (!absent && !hasValue && !*sub.filter.doNotPublishValue() &&
+      *sub.filter.ignoreTtl()) {
+    throw std::invalid_argument(
+        "A TTL-only match requires a subscriber that receives TTL updates");
+  }
+}
+
+void
+validateObservationArea(
+    const StreamSubscriber& sub,
+    const StreamSubscriber::Control& control,
+    const std::string& area) {
+  if (!sub.areas.empty() && !control.snapshotAreas.contains(area)) {
+    throw std::invalid_argument(
+        "Subscriber snapshot does not include the area");
+  }
+}
+
+int64_t
+beginObservation(
+    StreamSubscriber& sub,
+    StreamSubscriber::Control& control,
+    StreamSubscriber::Observation::Spec spec,
+    int32_t timeoutMs) {
+  expireObservation(sub, control);
+  if (control.observation &&
+      control.observation->status == StreamExpectationStatus::PENDING) {
+    throw std::invalid_argument("Subscriber already has a pending expectation");
+  }
+  // Do not reuse ids when the stream client set is replaced.
+  static std::atomic<int64_t> nextId{
+      static_cast<int64_t>(folly::Random::secureRand64(1, uint64_t{1} << 62))};
+  const auto id = nextId.fetch_add(1, std::memory_order_relaxed);
+  control.observation.emplace(
+      StreamSubscriber::Observation{
+          id,
+          std::move(spec),
+          Clock::now() + std::chrono::milliseconds(timeoutMs)});
+  sub.observing.store(id, std::memory_order_release);
+  return id;
 }
 
 void
@@ -750,7 +867,14 @@ KvStoreStreamClients::change(const thrift::StreamSubscriberChange& change) {
         invalidateStream(*sub, control);
         cancelled.push_back(std::exchange(control.reconnect, {}));
       } else if (control.stalled || control.readDelayMs > 0) {
-        finishObservation(*sub, control, StreamExpectationStatus::INTERRUPTED);
+        // The original key matcher requires an uninterrupted live reader.
+        const auto isSingleEvent = control.observation &&
+            std::holds_alternative<thrift::StreamExpectation>(
+                                       control.observation->spec);
+        if (isSingleEvent) {
+          finishObservation(
+              *sub, control, StreamExpectationStatus::INTERRUPTED);
+        }
       }
       sub->stats.withWLock([&](auto& stats) {
         stats.readDelayMs() = control.readDelayMs;
@@ -764,47 +888,41 @@ KvStoreStreamClients::change(const thrift::StreamSubscriberChange& change) {
   }
 }
 
-int64_t
-KvStoreStreamClients::armExpectation(const thrift::StreamExpectation& spec) {
-  const auto subscriberId = *spec.subscriberId();
+detail::StreamSubscriber&
+KvStoreStreamClients::getSubscriber(int32_t subscriberId) const {
   if (subscriberId < 0 ||
       static_cast<size_t>(subscriberId) >= subscribers_.size()) {
     throw std::invalid_argument(
         fmt::format("Unknown subscriber id {}", subscriberId));
   }
+  return *subscribers_.at(subscriberId);
+}
+
+int64_t
+KvStoreStreamClients::armExpectation(const thrift::StreamExpectation& spec) {
+  auto& sub = getSubscriber(*spec.subscriberId());
   if (spec.area()->empty() || spec.key()->empty()) {
     throw std::invalid_argument("Expect an exact, nonempty area and key");
   }
-  const auto timeoutMs = *spec.timeoutMs();
-  if (timeoutMs < 1 || timeoutMs > 300000) {
-    throw std::invalid_argument("timeoutMs must be in 1..300000");
-  }
+  validateObservationTimeout(*spec.timeoutMs());
   if (*spec.kind() != StreamEventKind::UPDATE &&
       *spec.kind() != StreamEventKind::EXPIRY) {
     throw std::invalid_argument("Unknown stream event kind");
   }
   if (*spec.kind() == StreamEventKind::EXPIRY &&
-      (spec.version() || spec.originatorId() || spec.value())) {
+      (spec.version() || spec.originatorId() || spec.value() ||
+       spec.hasValue() || spec.ttlVersion())) {
     throw std::invalid_argument("An expiry carries only the key");
   }
-  if (spec.version() && *spec.version() <= 0) {
-    throw std::invalid_argument("version must be positive");
-  }
-
-  auto& sub = *subscribers_.at(subscriberId);
+  validateValueMatch(spec);
   auto control = sub.control.wlock();
   if (!control->live || control->stalled || control->readDelayMs != 0) {
     throw std::invalid_argument(
         "Subscriber must be streaming without a stall or read delay");
   }
-  if (!sub.areas.empty() && !control->snapshotAreas.contains(*spec.area())) {
-    throw std::invalid_argument(
-        "Subscriber snapshot does not include the area");
-  }
-  if (*spec.kind() == StreamEventKind::UPDATE &&
-      *sub.filter.doNotPublishValue()) {
-    throw std::invalid_argument(
-        "An UPDATE expectation requires a subscriber that receives values");
+  validateObservationArea(sub, *control, *spec.area());
+  if (*spec.kind() == StreamEventKind::UPDATE) {
+    validateValueFilter(sub, spec, *spec.absent());
   }
   if (*spec.absent() &&
       (!control->snapshotAreas.contains(*spec.area()) ||
@@ -813,31 +931,46 @@ KvStoreStreamClients::armExpectation(const thrift::StreamExpectation& spec) {
         "An absence check requires an area in the snapshot and no key or "
         "originator filter");
   }
-  expireObservation(sub, *control);
-  if (control->observation &&
-      control->observation->status == StreamExpectationStatus::PENDING) {
-    throw std::invalid_argument("Subscriber already has a pending expectation");
+  return beginObservation(sub, *control, spec, *spec.timeoutMs());
+}
+
+int64_t
+KvStoreStreamClients::armSequenceExpectation(
+    const thrift::StreamSequenceExpectation& spec) {
+  auto& sub = getSubscriber(*spec.subscriberId());
+  validateObservationTimeout(*spec.timeoutMs());
+  const auto& publications = *spec.publications();
+  if (publications.empty() || publications.size() > kMaxExpectedPublications) {
+    throw std::invalid_argument(
+        "An ordered expectation needs 1..128 publications");
   }
-  // Do not reuse ids when the stream client set is replaced.
-  static std::atomic<int64_t> nextId{
-      static_cast<int64_t>(folly::Random::secureRand64(1, uint64_t{1} << 62))};
-  const auto id = nextId.fetch_add(1, std::memory_order_relaxed);
-  const auto now = Clock::now();
-  control->observation.emplace(
-      StreamSubscriber::Observation{
-          id, spec, now + std::chrono::milliseconds(timeoutMs)});
-  sub.observing.store(id, std::memory_order_release);
-  return id;
+  apache::thrift::CompactProtocolWriter writer;
+  if (spec.serializedSizeZC(&writer) > kMaxSequenceExpectationBytes) {
+    throw std::invalid_argument("An ordered expectation must fit in 1 MiB");
+  }
+  for (const auto& pub : publications) {
+    if (pub.area()->empty() || pub.keyVals()->contains("") ||
+        pub.expiredKeys()->contains("")) {
+      throw std::invalid_argument("Expect nonempty areas and keys");
+    }
+    for (const auto& [key, value] : *pub.keyVals()) {
+      validateValueMatch(value);
+      validateValueFilter(sub, value, /*absent=*/false);
+    }
+  }
+  auto control = sub.control.wlock();
+  if (!control->live) {
+    throw std::invalid_argument("Subscriber has no live subscription");
+  }
+  for (const auto& pub : publications) {
+    validateObservationArea(sub, *control, *pub.area());
+  }
+  return beginObservation(sub, *control, spec, *spec.timeoutMs());
 }
 
 thrift::StreamExpectationStatus
 KvStoreStreamClients::getExpectationStatus(int32_t subscriberId, int64_t id) {
-  if (subscriberId < 0 ||
-      static_cast<size_t>(subscriberId) >= subscribers_.size()) {
-    throw std::invalid_argument(
-        fmt::format("Unknown subscriber id {}", subscriberId));
-  }
-  auto& sub = *subscribers_.at(subscriberId);
+  auto& sub = getSubscriber(subscriberId);
   auto control = sub.control.wlock();
   if (!control->observation || control->observation->id != id) {
     throw std::invalid_argument("Unknown or replaced stream expectation id");
@@ -861,12 +994,7 @@ KvStoreStreamClients::getStats() const {
 
 thrift::StreamInitialSnapshot
 KvStoreStreamClients::getInitialSnapshot(int32_t subscriberId) const {
-  if (subscriberId < 0 ||
-      static_cast<size_t>(subscriberId) >= subscribers_.size()) {
-    throw std::invalid_argument(
-        fmt::format("Unknown subscriber id {}", subscriberId));
-  }
-  auto control = subscribers_.at(subscriberId)->control.rlock();
+  auto control = getSubscriber(subscriberId).control.rlock();
   if (!control->initialSnapshot) {
     throw std::invalid_argument("Subscriber has no initial snapshot capture");
   }

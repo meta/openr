@@ -27,10 +27,13 @@ from openr.tests.scale.ScaleTestServer.thrift_types import (
     StreamInitialSnapshotStatus,
     StreamPollerGroup,
     StreamPollerStats,
+    StreamPublicationExpectation,
+    StreamSequenceExpectation,
     StreamSubscriberChange,
     StreamSubscriberGroup,
     StreamSubscriberState,
     StreamSubscriberStats,
+    StreamValueExpectation,
 )
 from openr.tests.scale.scripts.scaletest import _parse_args
 from openr.tests.scale.scripts.scaletest_stream import (
@@ -176,6 +179,40 @@ class StreamExpectationTest(later.unittest.TestCase):
             )
         )
         self.assertEqual(out.getvalue(), "57\n")
+
+    async def test_arm_loads_ordered_batches(self) -> None:
+        client = AsyncMock()
+        client.armStreamSequenceExpectation.return_value = 58
+        out = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w") as f:
+            f.write(
+                "subscriber: 1\ntimeout_ms: 1000\npublications:\n"
+                '  - area: "0"\n    key_vals:\n'
+                '      "test:key": {version: 3, has_value: false, ttl_version: 2}\n'
+                '  - area: "0"\n    expired_keys: ["test:key"]\n'
+            )
+            f.flush()
+            args = _parse_args(["stream-arm-expect", "--config", f.name])
+            with redirect_stdout(out):
+                self.assertEqual(0, await cmd_stream_arm_expect(client, args))
+        client.armStreamSequenceExpectation.assert_awaited_once_with(
+            StreamSequenceExpectation(
+                subscriberId=1,
+                timeoutMs=1000,
+                publications=[
+                    StreamPublicationExpectation(
+                        area="0",
+                        keyVals={
+                            "test:key": StreamValueExpectation(
+                                version=3, hasValue=False, ttlVersion=2
+                            )
+                        },
+                    ),
+                    StreamPublicationExpectation(area="0", expiredKeys={"test:key"}),
+                ],
+            )
+        )
+        self.assertEqual("58\n", out.getvalue())
 
     async def test_expect_waits_and_returns_terminal_verdict(self) -> None:
         client = AsyncMock()

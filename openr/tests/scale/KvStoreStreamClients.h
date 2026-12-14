@@ -75,6 +75,7 @@ class KvStoreStreamClients {
 
   // One observation slot per subscriber. A new arm replaces a terminal slot.
   int64_t armExpectation(const thrift::StreamExpectation& spec);
+  int64_t armSequenceExpectation(const thrift::StreamSequenceExpectation& spec);
   thrift::StreamExpectationStatus getExpectationStatus(
       int32_t subscriberId, int64_t id);
 
@@ -94,6 +95,8 @@ class KvStoreStreamClients {
       const folly::exception_wrapper& ew);
 
  private:
+  detail::StreamSubscriber& getSubscriber(int32_t subscriberId) const;
+
   const thrift::DutConnection dut_;
   const std::function<void()> onStatsChange_;
   std::vector<std::unique_ptr<detail::StreamSubscriber>> subscribers_;

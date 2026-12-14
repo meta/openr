@@ -161,6 +161,19 @@ id=$(scaletest stream-arm-expect --config expected-update.yaml) || exit 1
 scaletest stream-expect --subscriber 0 --id "$id"
 ```
 
-The arm command prints an ID after the tester installs the expectation. The window starts at arm time and can span 1 to 300000 milliseconds. Use a streaming subscriber with no read delay. The tester matches live publications as it reads them. The initial snapshot and TTL-only updates cannot satisfy an update expectation. An exact match can occur before `stream-expect` starts. `stream-expect` returns a nonzero status on timeout, interrupted observation, or an invalid ID. A new arm replaces the previous result for that subscriber. A subscriber can have one pending expectation.
+The arm command prints an ID after the tester installs the expectation. The window starts at arm time and can span 1 to 300000 milliseconds. Use a streaming subscriber with no read delay for a single event. The tester checks publications as it reads them from the stream. By default, an update expectation requires a value. Set `has_value: false` and `ttl_version` to check a TTL refresh on a subscriber with `ignoreTtl: false`. The same fields can check metadata-only updates on a subscriber with `doNotPublishValue: true`. An exact match can occur before `stream-expect` starts. `stream-expect` returns a nonzero status on timeout, mismatch, interrupted observation, or an invalid ID. A new arm replaces the previous result for that subscriber. A subscriber can have one pending expectation.
+
+To check consecutive batches, use `publications` with a list of expected batches. Each batch gives the area, the exact set of `key_vals`, and any `expired_keys`. A case can arm a sequence while the subscriber is stalled, then resume it to check what was queued.
+
+```yaml
+subscriber: 0
+timeout_ms: 1000
+publications:
+  - area: "0"
+    key_vals:
+      "test:key": {version: 3, has_value: false, ttl_version: 2}
+  - area: "0"
+    expired_keys: ["test:key"]
+```
 
 Set `absent: true` to fail on the matching event and pass after the full observation window. Use a subscriber with no key filter. List the area explicitly in the subscriber configuration and confirm that the DUT serves it. The tester checks the area against the initial snapshot. A stall, disconnect, or explicit reconnect before the verdict interrupts a pending observation. A negative result applies to the publications received on that subscriber.

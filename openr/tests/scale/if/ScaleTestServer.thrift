@@ -337,6 +337,36 @@ struct StreamExpectation {
   7: optional i64 version;
   8: optional string originatorId;
   9: optional binary value;
+  // UPDATE defaults to a present value. Set false to match a TTL refresh or
+  // metadata-only publication on the relevant subscriber.
+  10: optional bool hasValue;
+  11: optional i64 ttlVersion;
+}
+
+struct StreamValueExpectation {
+  1: optional i64 version;
+  2: optional string originatorId;
+  3: optional binary value;
+  // Defaults to true, as in StreamExpectation.
+  4: optional bool hasValue;
+  5: optional i64 ttlVersion;
+}
+
+struct StreamPublicationExpectation {
+  1: string area;
+  // Match these exact key and expiry sets in a single publication.
+  2: map<string, StreamValueExpectation> keyVals;
+  3: set<string> expiredKeys;
+}
+
+struct StreamSequenceExpectation {
+  1: i32 subscriberId;
+  // Check the next consecutive publications in this order.
+  // Up to 128 publications and 1 MiB in Compact serialized size.
+  // A case can arm this check while the subscriber is stalled, then resume it.
+  2: list<StreamPublicationExpectation> publications;
+  // Observation window from arm, in ms (1 through 300000).
+  3: i32 timeoutMs;
 }
 
 enum StreamExpectationStatus {
@@ -648,6 +678,9 @@ service ScaleTestServer {
 
   // Arm before the lab trigger. Returns an id for this subscription slot.
   i64 armStreamExpectation(1: StreamExpectation spec) throws (
+    1: StreamClientError invalid,
+  );
+  i64 armStreamSequenceExpectation(1: StreamSequenceExpectation spec) throws (
     1: StreamClientError invalid,
   );
   StreamExpectationStatus getStreamExpectationStatus(

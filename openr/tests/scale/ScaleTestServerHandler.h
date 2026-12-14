@@ -119,6 +119,8 @@ class ScaleTestServerHandler
       thrift::StreamInitialSnapshot& out, int32_t subscriberId) override;
   int64_t sync_armStreamExpectation(
       std::unique_ptr<thrift::StreamExpectation> spec) override;
+  int64_t sync_armStreamSequenceExpectation(
+      std::unique_ptr<thrift::StreamSequenceExpectation> spec) override;
   thrift::StreamExpectationStatus sync_getStreamExpectationStatus(
       int32_t subscriberId, int64_t id) override;
 

@@ -616,6 +616,10 @@ TEST_F(ScaleTestServerHandlerTest, StreamExpectationRequiresRunningClients) {
       client_->sync_armStreamExpectation(thrift::StreamExpectation{}),
       thrift::StreamClientError);
   EXPECT_THROW(
+      client_->sync_armStreamSequenceExpectation(
+          thrift::StreamSequenceExpectation{}),
+      thrift::StreamClientError);
+  EXPECT_THROW(
       client_->sync_getStreamExpectationStatus(0, 1),
       thrift::StreamClientError);
 }
