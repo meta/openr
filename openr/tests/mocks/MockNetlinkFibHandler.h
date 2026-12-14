@@ -47,6 +47,7 @@ class MockNetlinkFibHandler final : public thrift::FibServiceSvIf {
     std::vector<thrift::IpPrefix> failedAddPrefixes{};
     std::vector<thrift::IpPrefix> failedDeletePrefixes{};
     std::optional<thrift::IpPrefix> retainedStaleSyncDelete{};
+    std::chrono::steady_clock::time_point completedAt{};
   };
 
   void startUnicastObservation();

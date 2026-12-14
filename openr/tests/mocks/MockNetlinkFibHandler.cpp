@@ -80,6 +80,7 @@ MockNetlinkFibHandler::recordUnicastCall(UnicastCall&& call) {
     if (unicastCalls_->size() == kMaxObservedCalls) {
       unicastObservationOverflow_ = true;
     } else {
+      call.completedAt = std::chrono::steady_clock::now();
       unicastCalls_->push_back(std::move(call));
     }
   }

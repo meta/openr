@@ -18,6 +18,10 @@
 
 #include <openr/tests/e2e/TopologyTypes.h>
 
+namespace folly {
+class IPAddress;
+}
+
 namespace openr {
 class FakeKvStoreHandler;
 namespace thrift {
@@ -34,6 +38,8 @@ class OpenrE2eLab final {
  public:
   using ConfigCustomizer = std::function<void(thrift::OpenrConfig&)>;
   using SparkEgressPacer = std::function<bool(thrift::SparkHelloPacket&)>;
+  using SparkIngressObserver =
+      std::function<void(const folly::IPAddress&, const std::string&)>;
   explicit OpenrE2eLab(
       std::string nodeName, ConfigCustomizer customizeConfig = {});
   explicit OpenrE2eLab(const Topology& topology);
@@ -49,7 +55,8 @@ class OpenrE2eLab final {
   void addPeer(
       const std::string& name,
       std::shared_ptr<FakeKvStoreHandler> kvStoreHandler = {},
-      SparkEgressPacer paceSpark = {});
+      SparkEgressPacer paceSpark = {},
+      SparkIngressObserver observeSpark = {});
   void start();
   void stop();
   uint16_t controlPort() const;
@@ -91,7 +98,7 @@ class OpenrE2eLab final {
   void setPartition(const std::vector<std::string>& links, bool isPartitioned);
   void restartFibService();
   void setFibServiceAvailable(bool isAvailable);
-  // Reject route writes at the mock FibService. Keepalive remains available.
+  // Reject route writes before or after startup. Keepalive remains available.
   void setFibServiceWriteHealthy(bool isHealthy);
 
   // Set the mock FibService's prefix-specific fault before or after startup.
@@ -111,6 +118,7 @@ class OpenrE2eLab final {
     std::vector<std::string> failedDeletePrefixes{};
     std::vector<thrift::UnicastRoute> routes{};
     std::optional<std::string> retainedStaleSyncDelete{};
+    std::chrono::steady_clock::time_point completedAt{};
   };
 
   // Start before or after lab startup. Starting again discards buffered calls.

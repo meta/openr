@@ -45,7 +45,8 @@ class OpenrE2eLab::Impl final {
   void addPeer(
       const std::string& name,
       std::shared_ptr<FakeKvStoreHandler> kvStoreHandler,
-      SparkEgressPacer paceSpark);
+      SparkEgressPacer paceSpark,
+      SparkIngressObserver observeSpark);
   void start();
   void stop();
   uint16_t controlPort() const;

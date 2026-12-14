@@ -44,6 +44,8 @@ struct SyntheticPeerConfig {
   std::string transportIfName;
   std::shared_ptr<FakeKvStoreHandler> kvStoreHandler{};
   SparkEgressPacer paceSpark{};
+  std::function<void(const folly::IPAddress&, const std::string&)>
+      observeSpark{};
 };
 
 class SyntheticPeer final {

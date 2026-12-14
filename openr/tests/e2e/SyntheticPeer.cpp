@@ -45,24 +45,32 @@ constexpr uint32_t kRpcTimeoutMs{5000};
 
 class E2eSparkIo final : public MockSparkIo {
  public:
+  using IngressObserver =
+      std::function<void(const folly::IPAddress&, const std::string&)>;
+
   E2eSparkIo(
       std::shared_ptr<MockIoProvider> ioProvider,
       std::string transportIfName,
-      SparkEgressPacer paceSpark)
+      SparkEgressPacer paceSpark,
+      IngressObserver observeSpark)
       : MockSparkIo(std::move(ioProvider)),
         transportIfName_{std::move(transportIfName)},
-        paceSpark_{std::move(paceSpark)} {}
+        paceSpark_{std::move(paceSpark)},
+        observeSpark_{std::move(observeSpark)} {}
 
   void
   registerCallback(
       const std::string& ifName, PacketCallback callback) override {
     MockSparkIo::registerCallback(
         transportIfName_,
-        [ifName, callback = std::move(callback)](
+        [ifName, callback = std::move(callback), observe = observeSpark_](
             const std::string& srcIfName,
             const std::string&,
             const folly::IPAddress& srcAddr,
             const std::string& packet) {
+          if (observe) {
+            observe(srcAddr, packet);
+          }
           callback(srcIfName, ifName, srcAddr, packet);
         });
   }
@@ -163,6 +171,7 @@ class E2eSparkIo final : public MockSparkIo {
 
   std::string transportIfName_;
   SparkEgressPacer paceSpark_;
+  IngressObserver observeSpark_;
   std::atomic<Transmission> transmission_{Transmission::RUNNING};
   std::atomic<bool> holdAdjacency_{false};
   // SparkFaker serializes outbound sends.
@@ -234,7 +243,8 @@ class SyntheticPeer::Impl final {
             config_.ioProvider,
             config_.transportIfName.empty() ? config_.peerIfName
                                             : config_.transportIfName,
-            std::move(config_.paceSpark))},
+            std::move(config_.paceSpark),
+            std::move(config_.observeSpark))},
         sparkFaker_{sparkIo_} {
     kvStoreSocket_ =
         folly::AsyncServerSocket::UniquePtr{new folly::AsyncServerSocket()};

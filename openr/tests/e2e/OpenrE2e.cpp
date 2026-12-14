@@ -95,7 +95,8 @@ void
 OpenrE2eLab::Impl::addPeer(
     const std::string& name,
     std::shared_ptr<FakeKvStoreHandler> kvStoreHandler,
-    SparkEgressPacer paceSpark) {
+    SparkEgressPacer paceSpark,
+    SparkIngressObserver observeSpark) {
   if (stopped_) {
     throw std::logic_error("Open/R E2E lab has stopped");
   }
@@ -131,7 +132,8 @@ OpenrE2eLab::Impl::addPeer(
       {},
       entry.peerIfName,
       std::move(kvStoreHandler),
-      std::move(paceSpark)});
+      std::move(paceSpark),
+      std::move(observeSpark)});
   const auto& joined = peers_.emplace(name, std::move(entry)).first->second;
   if (!started_) {
     return;
@@ -395,7 +397,6 @@ OpenrE2eLab::Impl::setFibServiceAvailable(bool isAvailable) {
 
 void
 OpenrE2eLab::Impl::setFibServiceWriteHealthy(bool isHealthy) {
-  requireStarted();
   platform_.setFibServiceWriteHealthy(isHealthy);
 }
 
@@ -448,8 +449,13 @@ void
 OpenrE2eLab::addPeer(
     const std::string& name,
     std::shared_ptr<FakeKvStoreHandler> kvStoreHandler,
-    SparkEgressPacer paceSpark) {
-  impl_->addPeer(name, std::move(kvStoreHandler), std::move(paceSpark));
+    SparkEgressPacer paceSpark,
+    SparkIngressObserver observeSpark) {
+  impl_->addPeer(
+      name,
+      std::move(kvStoreHandler),
+      std::move(paceSpark),
+      std::move(observeSpark));
 }
 
 void
