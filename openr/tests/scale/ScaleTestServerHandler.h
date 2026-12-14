@@ -57,6 +57,15 @@ class ScaleTestServerHandler
       std::unique_ptr<thrift::FakePeerTtlRefresh> refresh) override;
   void sync_expireFakePeerKey(
       std::unique_ptr<thrift::FakePeerKey> key) override;
+  void sync_armFakePeerReply(
+      std::unique_ptr<thrift::FakePeerKvStoreAction> action,
+      thrift::FakePeerKvStoreReply reply) override;
+  void sync_releaseFakePeerReply(
+      std::unique_ptr<thrift::FakePeerKvStoreAction> action) override;
+  void sync_getFakePeerRequests(
+      std::vector<thrift::FakePeerKvStoreRequest>& out,
+      std::unique_ptr<std::string> peerName,
+      std::unique_ptr<std::string> area) override;
   void sync_downNode(std::unique_ptr<std::string> nodeName) override;
   void sync_upNode(std::unique_ptr<std::string> nodeName) override;
   void sync_downLink(

@@ -7,14 +7,18 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 
+#include <folly/coro/Task.h>
 #include <folly/futures/Future.h>
+#include <folly/futures/SharedPromise.h>
 #include <openr/if/gen-cpp2/KvStoreService.h>
 #include <openr/if/gen-cpp2/KvStore_types.h>
+#include <openr/tests/scale/if/gen-cpp2/ScaleTestServer_types.h>
 
 namespace openr {
 
@@ -70,8 +74,8 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
    *   - tobeUpdatedKeys: keys DUT has that we want (DUT will send via
    * setKvStoreKeyVals)
    */
-  folly::SemiFuture<std::unique_ptr<thrift::Publication>>
-  semifuture_getKvStoreKeyValsFilteredArea(
+  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override;
 
@@ -81,7 +85,7 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
    * In a real KvStore, we'd merge these into our local store.
    * For fake neighbors, we just accept and log.
    */
-  folly::SemiFuture<folly::Unit> semifuture_setKvStoreKeyVals(
+  folly::coro::Task<void> co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
 
@@ -119,6 +123,13 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
   void seedKey(const std::string& key, thrift::Value value);
   void refreshKeyTtl(const std::string& key, int64_t ttl, int64_t ttlVersion);
 
+  void armReply(
+      const thrift::FakePeerKvStoreAction& action,
+      thrift::FakePeerKvStoreReply reply);
+  void releaseReply(const thrift::FakePeerKvStoreAction& action);
+  void cancelHeldReplies();
+  std::vector<thrift::FakePeerKvStoreRequest> getRequests() const;
+
   /*
    * Reset to shared immutable KV data (COW).
    *
@@ -155,6 +166,21 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
   thrift::KeyVals getKvStore() const;
 
  private:
+  struct ReplyRule {
+    std::optional<std::string> key;
+    thrift::FakePeerKvStoreReply reply;
+    std::shared_ptr<folly::SharedPromise<folly::Unit>> held;
+  };
+
+  std::shared_ptr<folly::SharedPromise<folly::Unit>> recordRequest(
+      thrift::FakePeerKvStoreOperation operation, const thrift::KeyVals& keys);
+  folly::coro::Task<void> waitForReply(
+      thrift::FakePeerKvStoreOperation operation,
+      std::shared_ptr<folly::SharedPromise<folly::Unit>> held);
+  std::map<thrift::FakePeerKvStoreOperation, ReplyRule> replyRules_;
+  std::vector<thrift::FakePeerKvStoreRequest> requests_;
+  bool recordRequests_{false};
+
   /*
    * Return a const reference to the active KV store.
    * Must be called under mutex_.

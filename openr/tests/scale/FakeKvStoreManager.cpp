@@ -181,6 +181,7 @@ FakeKvStoreManager::stop() {
   XLOG(INFO, "[FAKE-KVSTORE-MGR] Stopping all servers...");
 
   for (auto& [name, ns] : servers_) {
+    ns.handler->cancelHeldReplies();
     if (ns.server) {
       ns.server->stop();
     }

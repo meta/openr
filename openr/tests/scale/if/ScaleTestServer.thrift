@@ -361,6 +361,34 @@ struct FakePeerTtlRefresh {
   2: i64 ttlVersion;
 }
 
+enum FakePeerKvStoreOperation {
+  UNKNOWN = 0,
+  SYNC_DUMP = 1,
+  FLOOD_WRITE = 2,
+}
+
+enum FakePeerKvStoreReply {
+  UNKNOWN = 0,
+  HOLD = 1,
+  FAIL = 2,
+}
+
+struct FakePeerKvStoreAction {
+  1: string peerName;
+  2: string area;
+  3: FakePeerKvStoreOperation operation;
+  // If set, a request must contain this key in its hashes or write.
+  4: optional string key;
+}
+
+struct FakePeerKvStoreRequest {
+  1: FakePeerKvStoreOperation operation;
+  2: list<string> keys;
+  3: bool held = false;
+  4: bool failed = false;
+  5: KvStore.KeyVals values;
+}
+
 exception FakePeerKeyError {
   @thrift.ExceptionMessage
   1: string message;
@@ -432,6 +460,20 @@ service ScaleTestServer {
     1: NotRunningError notRunning,
     2: FakePeerKeyError failed,
   );
+
+  // Control the next matching request. Hold retains the normal reply until release.
+  void armFakePeerReply(
+    1: FakePeerKvStoreAction action,
+    2: FakePeerKvStoreReply reply,
+  ) throws (1: NotRunningError notRunning, 2: FakePeerKeyError failed);
+  void releaseFakePeerReply(1: FakePeerKvStoreAction action) throws (
+    1: NotRunningError notRunning,
+    2: FakePeerKeyError failed,
+  );
+  list<FakePeerKvStoreRequest> getFakePeerRequests(
+    1: string peerName,
+    2: string area,
+  ) throws (1: NotRunningError notRunning, 2: FakePeerKeyError failed);
 
   void downNode(1: string nodeName) throws (
     1: NotRunningError notRunning,

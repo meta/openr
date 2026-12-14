@@ -69,6 +69,12 @@ class Session {
       const thrift::FakePeerKey& key,
       const thrift::FakePeerTtlRefresh& refresh);
   void expireFakePeerKey(const thrift::FakePeerKey& key);
+  void armFakePeerReply(
+      const thrift::FakePeerKvStoreAction& action,
+      thrift::FakePeerKvStoreReply reply);
+  void releaseFakePeerReply(const thrift::FakePeerKvStoreAction& action);
+  std::vector<thrift::FakePeerKvStoreRequest> getFakePeerRequests(
+      const std::string& peerName, const std::string& area);
   void downNode(const std::string& name);
   void upNode(const std::string& name);
   void downLink(const std::string& a, const std::string& b);
@@ -149,6 +155,8 @@ class Session {
   // Call while holding mutationMutex_.
   std::shared_ptr<FakeKvStoreHandler> findFakePeerForKey(
       const thrift::FakePeerKey& key);
+  std::shared_ptr<FakeKvStoreHandler> findFakePeer(
+      const std::string& peerName, const std::string& area);
   /*
    * start() phases, in order. Each performs one step of side-effecting init and
    * throws thrift::SetupError on failure.

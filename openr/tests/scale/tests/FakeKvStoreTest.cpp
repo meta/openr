@@ -252,6 +252,52 @@ TEST_F(FakeKvStoreTest, NamedPeerKeyTtlPreservesPayloadAndSiblingStore) {
   EXPECT_TRUE(peer->getKvStore().empty());
 }
 
+TEST_F(FakeKvStoreTest, ControlledRepliesKeepOtherRequestsLive) {
+  auto peer =
+      std::make_shared<FakeKvStoreHandler>("peer-a", thrift::KeyVals{}, "A");
+  auto client = apache::thrift::makeTestClient(peer);
+  thrift::FakePeerKvStoreAction dump;
+  dump.operation() = thrift::FakePeerKvStoreOperation::SYNC_DUMP;
+  peer->armReply(dump, thrift::FakePeerKvStoreReply::HOLD);
+  auto pendingDump = client->semifuture_getKvStoreKeyValsFilteredArea(
+      thrift::KeyDumpParams{}, "A");
+  auto wrong = client
+                   ->semifuture_getKvStoreKeyValsFilteredArea(
+                       thrift::KeyDumpParams{}, "B")
+                   .get();
+  EXPECT_TRUE(wrong.keyVals()->empty());
+  EXPECT_FALSE(pendingDump.isReady());
+
+  thrift::FakePeerKvStoreAction flood;
+  flood.operation() = thrift::FakePeerKvStoreOperation::FLOOD_WRITE;
+  flood.key() = "test-key";
+  peer->armReply(flood, thrift::FakePeerKvStoreReply::FAIL);
+  thrift::KeySetParams write;
+  thrift::Value value;
+  value.version() = 1;
+  value.originatorId() = "dut";
+  value.value() = "test-value";
+  write.keyVals()->emplace("test-key", value);
+  EXPECT_ANY_THROW(client->semifuture_setKvStoreKeyVals(write, "A").get());
+  EXPECT_TRUE(peer->getKvStore().empty());
+  peer->releaseReply(dump);
+  EXPECT_EQ("A", std::move(pendingDump).get().area().value());
+
+  peer->armReply(flood, thrift::FakePeerKvStoreReply::HOLD);
+  auto pendingFlood = client->semifuture_setKvStoreKeyVals(write, "A");
+  auto read = client->semifuture_getKvStoreKeyValsArea({"test-key"}, "A").get();
+  EXPECT_EQ("test-value", read.keyVals()->at("test-key").value().value());
+  EXPECT_FALSE(pendingFlood.isReady());
+  const auto records = peer->getRequests();
+  ASSERT_EQ(3, records.size());
+  EXPECT_TRUE(records[0].held().value());
+  EXPECT_TRUE(records[1].failed().value());
+  EXPECT_TRUE(records[2].held().value());
+  EXPECT_EQ(value, records[2].values()->at("test-key"));
+  peer->cancelHeldReplies();
+  EXPECT_ANY_THROW(std::move(pendingFlood).get());
+}
+
 /*
  * Test FakeKvStoreManager basic operations
  */

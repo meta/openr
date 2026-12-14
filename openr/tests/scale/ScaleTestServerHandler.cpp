@@ -213,6 +213,39 @@ ScaleTestServerHandler::sync_expireFakePeerKey(
 }
 
 void
+ScaleTestServerHandler::sync_armFakePeerReply(
+    std::unique_ptr<thrift::FakePeerKvStoreAction> action,
+    thrift::FakePeerKvStoreReply reply) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->armFakePeerReply(*action, reply);
+}
+
+void
+ScaleTestServerHandler::sync_releaseFakePeerReply(
+    std::unique_ptr<thrift::FakePeerKvStoreAction> action) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  snap->releaseFakePeerReply(*action);
+}
+
+void
+ScaleTestServerHandler::sync_getFakePeerRequests(
+    std::vector<thrift::FakePeerKvStoreRequest>& out,
+    std::unique_ptr<std::string> peerName,
+    std::unique_ptr<std::string> area) {
+  auto snap = snapshot();
+  if (!snap) {
+    throw makeNotRunning();
+  }
+  out = snap->getFakePeerRequests(*peerName, *area);
+}
+
+void
 ScaleTestServerHandler::sync_downNode(std::unique_ptr<std::string> nodeName) {
   auto snap = snapshot();
   if (!snap) {

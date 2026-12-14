@@ -716,12 +716,20 @@ Session::publishPrefix(
 
 std::shared_ptr<FakeKvStoreHandler>
 Session::findFakePeerForKey(const thrift::FakePeerKey& key) {
-  if (!kvManager_ || key.key()->empty()) {
+  if (key.key()->empty()) {
     throw fakePeerKeyError(key, "Expected a simulated peer and nonempty key");
   }
-  auto peer = kvManager_->getHandler(key.peerName().value());
-  if (!peer || peer->getArea() != key.area().value()) {
-    throw fakePeerKeyError(key, "Peer is unavailable in this area");
+  return findFakePeer(key.peerName().value(), key.area().value());
+}
+
+std::shared_ptr<FakeKvStoreHandler>
+Session::findFakePeer(const std::string& peerName, const std::string& area) {
+  auto peer = kvManager_ ? kvManager_->getHandler(peerName) : nullptr;
+  if (!peer || peer->getArea() != area) {
+    thrift::FakePeerKeyError error;
+    error.message() =
+        fmt::format("Fake peer '{}' unavailable in area '{}'", peerName, area);
+    throw error;
   }
   return peer;
 }
@@ -754,6 +762,41 @@ void
 Session::expireFakePeerKey(const thrift::FakePeerKey& key) {
   std::lock_guard<std::mutex> lock(mutationMutex_);
   findFakePeerForKey(key)->removeKey(key.key().value());
+}
+
+void
+Session::armFakePeerReply(
+    const thrift::FakePeerKvStoreAction& action,
+    thrift::FakePeerKvStoreReply reply) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  auto peer = findFakePeer(action.peerName().value(), action.area().value());
+  try {
+    peer->armReply(action, reply);
+  } catch (const std::invalid_argument& ex) {
+    thrift::FakePeerKeyError error;
+    error.message() = ex.what();
+    throw error;
+  }
+}
+
+void
+Session::releaseFakePeerReply(const thrift::FakePeerKvStoreAction& action) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  auto peer = findFakePeer(action.peerName().value(), action.area().value());
+  try {
+    peer->releaseReply(action);
+  } catch (const std::invalid_argument& ex) {
+    thrift::FakePeerKeyError error;
+    error.message() = ex.what();
+    throw error;
+  }
+}
+
+std::vector<thrift::FakePeerKvStoreRequest>
+Session::getFakePeerRequests(
+    const std::string& peerName, const std::string& area) {
+  std::lock_guard<std::mutex> lock(mutationMutex_);
+  return findFakePeer(peerName, area)->getRequests();
 }
 
 void
