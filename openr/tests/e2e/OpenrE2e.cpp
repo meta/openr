@@ -273,6 +273,46 @@ OpenrE2eLab::setInterfaceAddress(
 }
 
 void
+OpenrE2eLab::failNetlinkLinkDumps() {
+  impl_->failNetlinkLinkDumps();
+}
+
+void
+OpenrE2eLab::Impl::failNetlinkLinkDumps() {
+  platform_.netlinkSocket().failLinkDumps();
+}
+
+bool
+OpenrE2eLab::awaitNetlinkLinkDumpFailure(std::chrono::milliseconds timeout) {
+  return impl_->awaitNetlinkLinkDumpFailure(timeout);
+}
+
+bool
+OpenrE2eLab::Impl::awaitNetlinkLinkDumpFailure(
+    std::chrono::milliseconds timeout) {
+  requireStarted();
+  return platform_.netlinkSocket().awaitLinkDumpFailure(timeout);
+}
+
+void
+OpenrE2eLab::restoreNetlinkDumpWithAddressReplacement(
+    const std::string& name,
+    const std::string& oldAddress,
+    const std::string& newAddress) {
+  impl_->restoreNetlinkDumpWithAddressReplacement(name, oldAddress, newAddress);
+}
+
+void
+OpenrE2eLab::Impl::restoreNetlinkDumpWithAddressReplacement(
+    const std::string& name,
+    const std::string& oldAddress,
+    const std::string& newAddress) {
+  requireStarted();
+  platform_.netlinkSocket().restoreLinkDumpsWithAddressReplacement(
+      peer(name).dutIfIndex, oldAddress, newAddress);
+}
+
+void
 OpenrE2eLab::Impl::setPeerSparkAvailable(
     const std::string& name, bool available) {
   requireStarted();

@@ -5,8 +5,13 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-#include <net/if.h>
 #include <openr/tests/mocks/MockNetlinkProtocolSocket.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <stdexcept>
+
+#include <net/if.h>
 
 #include <fb303/ServiceData.h>
 
@@ -244,11 +249,54 @@ folly::SemiFuture<folly::Expected<std::vector<fbnl::Link>, int>>
 MockNetlinkProtocolSocket::getAllLinks() {
   std::vector<fbnl::Link> links;
   std::lock_guard<std::mutex> guard(stateMutex_);
+  if (failLinkDumps_) {
+    observedLinkDumpFailure_ = true;
+    linkDumpCv_.notify_all();
+    return folly::Expected<std::vector<fbnl::Link>, int>{
+        folly::makeUnexpected(-EIO)};
+  }
   links.reserve(links_.size());
   for (auto& [_, link] : links_) {
     links.emplace_back(link);
   }
   return links;
+}
+
+void
+MockNetlinkProtocolSocket::failLinkDumps() {
+  const std::lock_guard lock(stateMutex_);
+  failLinkDumps_ = true;
+  observedLinkDumpFailure_ = false;
+}
+
+bool
+MockNetlinkProtocolSocket::awaitLinkDumpFailure(
+    std::chrono::milliseconds timeout) {
+  std::unique_lock lock(stateMutex_);
+  return linkDumpCv_.wait_for(
+      lock, timeout, [this] { return observedLinkDumpFailure_; });
+}
+
+void
+MockNetlinkProtocolSocket::restoreLinkDumpsWithAddressReplacement(
+    int ifIndex, const std::string& oldAddress, const std::string& newAddress) {
+  const auto old =
+      utils::createIfAddress(ifIndex, oldAddress, /*isValid=*/true);
+  auto replacement =
+      utils::createIfAddress(ifIndex, newAddress, /*isValid=*/true);
+  const std::lock_guard lock(stateMutex_);
+  if (!failLinkDumps_) {
+    throw std::logic_error("Link dumps are not failing");
+  }
+  auto& addresses = ifAddrs_.at(ifIndex);
+  const auto found = std::ranges::find_if(addresses, [&](const auto& address) {
+    return address.getPrefix() == old.getPrefix();
+  });
+  if (found == addresses.end()) {
+    throw std::logic_error("Address is absent from the mock Netlink dump");
+  }
+  *found = std::move(replacement);
+  failLinkDumps_ = false;
 }
 
 folly::SemiFuture<int>

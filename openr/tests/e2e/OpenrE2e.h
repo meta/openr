@@ -67,6 +67,13 @@ class OpenrE2eLab final {
   void setLinkUp(const std::string& peer, bool isUp);
   void setInterfaceAddress(
       const std::string& peer, const std::string& address, bool isPresent);
+  // Change the authoritative mock Netlink dump without sending a notification.
+  void failNetlinkLinkDumps();
+  bool awaitNetlinkLinkDumpFailure(std::chrono::milliseconds timeout);
+  void restoreNetlinkDumpWithAddressReplacement(
+      const std::string& peer,
+      const std::string& oldAddress,
+      const std::string& newAddress);
   void restartPeerDiscovery(const std::string& peer);
   // Change Spark transmission only. Keep carrier and KvStore up.
   void setPeerSparkAvailable(const std::string& peer, bool available);

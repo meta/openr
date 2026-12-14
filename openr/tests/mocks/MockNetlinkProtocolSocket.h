@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
 #include <list>
 #include <mutex>
 
@@ -81,6 +83,13 @@ class MockNetlinkProtocolSocket : public NetlinkProtocolSocket {
   folly::SemiFuture<folly::Expected<std::vector<fbnl::Link>, int>> getAllLinks()
       override;
 
+  void failLinkDumps();
+  bool awaitLinkDumpFailure(std::chrono::milliseconds timeout);
+  void restoreLinkDumpsWithAddressReplacement(
+      int ifIndex,
+      const std::string& oldAddress,
+      const std::string& newAddress);
+
   folly::SemiFuture<folly::Expected<std::vector<fbnl::Neighbor>, int>>
   getAllNeighbors() override;
 
@@ -110,6 +119,9 @@ class MockNetlinkProtocolSocket : public NetlinkProtocolSocket {
 
  private:
   std::mutex stateMutex_;
+  std::condition_variable linkDumpCv_;
+  bool failLinkDumps_{false};
+  bool observedLinkDumpFailure_{false};
 
   /*
    * map<ifIndex -> Link>

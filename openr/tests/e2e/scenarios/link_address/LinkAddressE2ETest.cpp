@@ -277,5 +277,32 @@ TEST_F(
   EXPECT_TRUE(lab_.awaitProgrammedRoute(kControlPrefix, {kWatchB}, kSnapshot));
 }
 
+TEST(LinkSnapshotE2ETest, RetryReconcilesMissedAddressReplacement) {
+  OpenrE2eLab lab{makeTopology()};
+  lab.failNetlinkLinkDumps();
+  lab.start();
+  ASSERT_TRUE(lab.awaitAdjacency(kWatchA, /*isUp=*/true, kTimeout));
+  ASSERT_TRUE(lab.awaitAdjacency(kEdge, /*isUp=*/true, kTimeout));
+  lab.setInterfaceAddress(kEdge, kAddress, /*isPresent=*/true);
+  ASSERT_TRUE(
+      lab.awaitPeerPrefix(kWatchA, kSubnet, /*isAdvertised=*/true, kTimeout));
+  ASSERT_TRUE(lab.awaitNetlinkLinkDumpFailure(kTimeout));
+
+  lab.advertisePrefix(kWatchA, kRemotePrefix);
+  ASSERT_TRUE(lab.awaitProgrammedRoute(kRemotePrefix, {kWatchA}, kTimeout));
+  ASSERT_TRUE(
+      lab.awaitPeerPrefix(kWatchA, kSubnet, /*isAdvertised=*/true, kSnapshot));
+  EXPECT_FALSE(lab.awaitPeerPrefix(
+      kWatchA, kNewSubnet, /*isAdvertised=*/true, kSnapshot));
+
+  lab.restoreNetlinkDumpWithAddressReplacement(kEdge, kAddress, kNewAddress);
+  ASSERT_TRUE(
+      lab.awaitPeerPrefix(kWatchA, kSubnet, /*isAdvertised=*/false, kTimeout));
+  ASSERT_TRUE(lab.awaitPeerPrefix(
+      kWatchA, kNewSubnet, /*isAdvertised=*/true, kTimeout));
+  EXPECT_TRUE(lab.awaitAdjacency(kEdge, /*isUp=*/true, kSnapshot));
+  EXPECT_TRUE(lab.awaitProgrammedRoute(kRemotePrefix, {kWatchA}, kSnapshot));
+}
+
 } // namespace
 } // namespace openr::e2e

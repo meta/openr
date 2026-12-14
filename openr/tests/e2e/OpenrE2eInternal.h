@@ -60,6 +60,12 @@ class OpenrE2eLab::Impl final {
   void setLinkUp(const std::string& peer, bool isUp);
   void setInterfaceAddress(
       const std::string& peer, const std::string& address, bool isPresent);
+  void failNetlinkLinkDumps();
+  bool awaitNetlinkLinkDumpFailure(std::chrono::milliseconds timeout);
+  void restoreNetlinkDumpWithAddressReplacement(
+      const std::string& peer,
+      const std::string& oldAddress,
+      const std::string& newAddress);
   void setPeerSparkAvailable(const std::string& peer, bool available);
   void setPeerState(const std::string& node, bool isUp);
   void restartFibService();
