@@ -24,12 +24,17 @@ class FabricConfig;
 
 namespace openr::e2e {
 
-// Same-area chain A--B--S. A and B run Open/R. S is a synthetic peer of B.
+// Real-router chain, BBF pair, or same-area triangle.
 class MultiNodeLab final {
  public:
-  enum class Node { A, B, S };
+  enum class Node { A, B, S, C };
   // Only the default IPv6 fixture attaches S to B.
-  enum class TransitMode { IPV6_ONLY, NATIVE_IPV4, IPV4_OVER_IPV6 };
+  enum class TransitMode {
+    IPV6_ONLY,
+    NATIVE_IPV4,
+    IPV4_OVER_IPV6,
+    IPV6_TRIANGLE,
+  };
 
   struct BbfConfig {
     std::string spineName;
@@ -51,6 +56,7 @@ class MultiNodeLab final {
   void setTransitAddress(Node node, const std::string& cidr, bool isPresent);
   uint16_t controlPort(Node observer) const;
   uint16_t kvStorePort(Node observer) const;
+  uint16_t fibPort(Node observer) const;
 
   using Timeout = std::chrono::milliseconds;
   bool awaitAPrefixAtS(

@@ -52,6 +52,10 @@ constexpr Endpoint kBs{"b-s", 103, "fe80::c"};
 constexpr Endpoint kSb{"s-b", 104, "fe80::d"};
 constexpr Endpoint kSyncLocal{"a-sync", 105, "fe80::e"};
 constexpr Endpoint kSyncRemote{"e-sync", 106, "fe80::f"};
+constexpr Endpoint kAc{"a-c", 107, "fe80::a:c"};
+constexpr Endpoint kCa{"c-a", 108, "fe80::c:a"};
+constexpr Endpoint kBc{"b-c", 109, "fe80::b:c"};
+constexpr Endpoint kCb{"c-b", 110, "fe80::c:b"};
 
 struct RealNode {
   explicit RealNode(std::string nodeName) : name{std::move(nodeName)} {}
@@ -70,7 +74,8 @@ struct RealNode {
     if (fabric) {
       settings.fabric_config() = *fabric;
     }
-    if (mode != TransitMode::IPV6_ONLY) {
+    if (mode == TransitMode::NATIVE_IPV4 ||
+        mode == TransitMode::IPV4_OVER_IPV6) {
       settings.enable_v4() = true;
       settings.v4_over_v6_nexthop() = mode == TransitMode::IPV4_OVER_IPV6;
     }
@@ -143,6 +148,15 @@ class MultiNodeLab::Impl {
   void
   start(TransitMode mode, const thrift::FabricConfig* fabric = nullptr) {
     useSynthetic = mode == TransitMode::IPV6_ONLY;
+    if (mode == TransitMode::IPV6_TRIANGLE) {
+      c = std::make_unique<RealNode>("C");
+      io->addIfNameIfIndex({
+          {kAc.name, kAc.index},
+          {kCa.name, kCa.index},
+          {kBc.name, kBc.index},
+          {kCb.name, kCb.index},
+      });
+    }
     io->addIfNameIfIndex({
         {kAb.name, kAb.index},
         {kBa.name, kBa.index},
@@ -169,6 +183,13 @@ class MultiNodeLab::Impl {
     b.start(io, mode, fabric);
     a.linkUp(kAb);
     b.linkUp(kBa);
+    if (c) {
+      c->start(io, mode, fabric);
+      a.linkUp(kAc);
+      c->linkUp(kCa);
+      b.linkUp(kBc);
+      c->linkUp(kCb);
+    }
     if (externalUp) {
       b.linkUp(kBs);
     }
@@ -189,6 +210,12 @@ class MultiNodeLab::Impl {
       links[kAb.name].emplace_back(kBa.name, 0);
       links[kBa.name].emplace_back(kAb.name, 0);
     }
+    if (c) {
+      links[kAc.name].emplace_back(kCa.name, 0);
+      links[kCa.name].emplace_back(kAc.name, 0);
+      links[kBc.name].emplace_back(kCb.name, 0);
+      links[kCb.name].emplace_back(kBc.name, 0);
+    }
     io->setConnectedPairs(std::move(links));
   }
 
@@ -199,6 +226,9 @@ class MultiNodeLab::Impl {
     }
     a.graph.reset();
     b.graph.reset();
+    if (c) {
+      c->graph.reset();
+    }
     if (ioThread.joinable()) {
       io->stop();
       ioThread.join();
@@ -207,8 +237,11 @@ class MultiNodeLab::Impl {
 
   RealNode&
   realNode(Node node) {
-    if (node == Node::S) {
-      throw std::invalid_argument("Expected a real router: A or B");
+    if (node == Node::C && c) {
+      return *c;
+    }
+    if (node != Node::A && node != Node::B) {
+      throw std::invalid_argument("Real router is absent in this lab");
     }
     return node == Node::A ? a : b;
   }
@@ -224,6 +257,7 @@ class MultiNodeLab::Impl {
   std::shared_ptr<MockIoProvider> io{std::make_shared<MockIoProvider>()};
   RealNode a;
   RealNode b;
+  std::unique_ptr<RealNode> c;
   SyntheticPeer s;
   std::unique_ptr<SyntheticPeer> syncPeer;
   bool useSynthetic{false};
@@ -257,6 +291,9 @@ MultiNodeLab::setTransitLink(bool isUp) {
 
 void
 MultiNodeLab::cutTransitAt(Node node) {
+  if (node != Node::A && node != Node::B) {
+    throw std::invalid_argument("The transit link connects A and B");
+  }
   auto& router = impl_->realNode(node);
   const auto& endpoint = node == Node::A ? kAb : kBa;
   impl_->transitUp = false;
@@ -290,6 +327,9 @@ MultiNodeLab::setSyncLane(bool isUp) {
 void
 MultiNodeLab::setTransitAddress(
     Node node, const std::string& cidr, bool isPresent) {
+  if (node != Node::A && node != Node::B) {
+    throw std::invalid_argument("The transit link connects A and B");
+  }
   auto& router = impl_->realNode(node);
   const auto& endpoint = node == Node::A ? kAb : kBa;
   router.platform.setAddress(endpoint.name, cidr, isPresent);
@@ -304,6 +344,11 @@ uint16_t
 MultiNodeLab::kvStorePort(Node observer) const {
   return observer == Node::S ? impl_->syntheticPeer().kvStorePort()
                              : impl_->realNode(observer).kvStore.port();
+}
+
+uint16_t
+MultiNodeLab::fibPort(Node observer) const {
+  return impl_->realNode(observer).platform.fibPort();
 }
 
 void
