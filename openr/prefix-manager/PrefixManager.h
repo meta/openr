@@ -14,6 +14,7 @@
 #include <folly/gen/Base.h>
 
 #include <openr/common/AsyncThrottle.h>
+#include <openr/common/LsdbTypes.h>
 #include <openr/common/OpenrEventBase.h>
 #include <openr/common/Types.h>
 #include <openr/common/Util.h>
@@ -526,7 +527,7 @@ class PrefixManager final : public OpenrEventBase {
     shouldAdvertise() const {
       const auto& minSupportingRouteCnt =
           *originatedPrefix.minimum_supporting_routes();
-      return (not isAdvertised) and
+      return (!isAdvertised) &&
           (supportingRoutes.size() >= minSupportingRouteCnt);
     }
 
@@ -534,7 +535,7 @@ class PrefixManager final : public OpenrEventBase {
     shouldWithdraw() const {
       const auto& minSupportingRouteCnt =
           *originatedPrefix.minimum_supporting_routes();
-      return isAdvertised and (supportingRoutes.size() < minSupportingRouteCnt);
+      return isAdvertised && (supportingRoutes.size() < minSupportingRouteCnt);
     }
 
     bool
