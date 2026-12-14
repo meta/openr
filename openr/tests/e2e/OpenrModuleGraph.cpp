@@ -79,6 +79,9 @@ OpenrModuleGraph::Impl::stop() {
 
   for (auto module = orderedModules_.rbegin(); module != orderedModules_.rend();
        ++module) {
+    if (module->get() == persistentStore_) {
+      break;
+    }
     (*module)->stop();
     (*module)->waitUntilStopped();
   }
@@ -86,6 +89,15 @@ OpenrModuleGraph::Impl::stop() {
     ioProvider_->stop();
     ioThread_->join();
     ioThread_.reset();
+  }
+  while (!orderedModules_.empty() &&
+         orderedModules_.back().get() != persistentStore_) {
+    threads_.back().join();
+    threads_.pop_back();
+    orderedModules_.pop_back();
+  }
+  if (persistentStore_) {
+    persistentStore_->stop();
   }
   for (auto& thread : threads_) {
     thread.join();
