@@ -42,7 +42,9 @@ class OpenrE2eLab::Impl final {
   explicit Impl(const Topology& topology);
   ~Impl();
 
-  void addPeer(const std::string& name);
+  void addPeer(
+      const std::string& name,
+      std::shared_ptr<FakeKvStoreHandler> kvStoreHandler);
   void start();
   void stop();
   uint16_t controlPort() const;

@@ -165,6 +165,12 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
    */
   thrift::KeyVals getKvStore() const;
 
+ protected:
+  std::unique_ptr<thrift::Publication> makeFilteredPublication(
+      const thrift::KeyDumpParams& filter, const std::string& area) const;
+  void mergeReceivedKeyValues(
+      thrift::KeySetParams& params, const std::string& area);
+
  private:
   struct ReplyRule {
     std::optional<std::string> key;

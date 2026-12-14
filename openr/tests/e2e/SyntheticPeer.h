@@ -16,8 +16,9 @@
 #include <openr/if/gen-cpp2/KvStore_types.h>
 
 namespace openr {
+class FakeKvStoreHandler;
 class MockIoProvider;
-}
+} // namespace openr
 
 namespace openr::e2e {
 
@@ -35,6 +36,7 @@ struct SyntheticPeerConfig {
   std::string area{"0"};
   std::optional<thrift::KeyVals> initialKeyVals;
   std::string transportIfName;
+  std::shared_ptr<FakeKvStoreHandler> kvStoreHandler{};
 };
 
 class SyntheticPeer final {

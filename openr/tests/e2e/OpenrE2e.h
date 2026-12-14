@@ -17,6 +17,10 @@
 
 #include <openr/tests/e2e/TopologyTypes.h>
 
+namespace openr {
+class FakeKvStoreHandler;
+}
+
 namespace openr::e2e {
 
 class FibProcessingPause;
@@ -31,7 +35,10 @@ class OpenrE2eLab final {
   OpenrE2eLab(const OpenrE2eLab&) = delete;
   OpenrE2eLab& operator=(const OpenrE2eLab&) = delete;
 
-  void addPeer(const std::string& name);
+  // An optional handler replaces the synthetic peer's default KvStore endpoint.
+  void addPeer(
+      const std::string& name,
+      std::shared_ptr<FakeKvStoreHandler> kvStoreHandler = {});
   void start();
   void stop();
   uint16_t controlPort() const;

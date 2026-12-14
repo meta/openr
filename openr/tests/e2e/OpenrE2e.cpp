@@ -90,7 +90,9 @@ OpenrE2eLab::OpenrE2eLab(std::string nodeName)
 OpenrE2eLab::~OpenrE2eLab() = default;
 
 void
-OpenrE2eLab::Impl::addPeer(const std::string& name) {
+OpenrE2eLab::Impl::addPeer(
+    const std::string& name,
+    std::shared_ptr<FakeKvStoreHandler> kvStoreHandler) {
   if (stopped_) {
     throw std::logic_error("Open/R E2E lab has stopped");
   }
@@ -124,7 +126,8 @@ OpenrE2eLab::Impl::addPeer(const std::string& name) {
       ioProvider_,
       "0",
       {},
-      entry.peerIfName});
+      entry.peerIfName,
+      std::move(kvStoreHandler)});
   const auto& joined = peers_.emplace(name, std::move(entry)).first->second;
   if (!started_) {
     return;
@@ -367,8 +370,10 @@ OpenrE2eLab::Impl::clearLinkMetric(const std::string& name) {
 }
 
 void
-OpenrE2eLab::addPeer(const std::string& name) {
-  impl_->addPeer(name);
+OpenrE2eLab::addPeer(
+    const std::string& name,
+    std::shared_ptr<FakeKvStoreHandler> kvStoreHandler) {
+  impl_->addPeer(name, std::move(kvStoreHandler));
 }
 
 void

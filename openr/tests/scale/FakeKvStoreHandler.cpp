@@ -87,6 +87,12 @@ FakeKvStoreHandler::co_getKvStoreKeyValsFilteredArea(
           thrift::FakePeerKvStoreOperation::SYNC_DUMP, std::move(held));
     }
   }
+  co_return makeFilteredPublication(*filter, *area);
+}
+
+std::unique_ptr<thrift::Publication>
+FakeKvStoreHandler::makeFilteredPublication(
+    const thrift::KeyDumpParams& filter, const std::string& area) const {
   std::lock_guard<std::mutex> lock(mutex_);
 
   /*
@@ -94,21 +100,21 @@ FakeKvStoreHandler::co_getKvStoreKeyValsFilteredArea(
    * area, so a query for a different area returns an empty publication, the
    * same as a real KvStore that does not participate in that area.
    */
-  if (*area != area_) {
+  if (area != area_) {
     XLOGF(
         DBG2,
         "[FAKE-KVSTORE] {} getKvStoreKeyValsFilteredArea: area {} != {}, returning empty",
         neighborName_,
-        *area,
+        area,
         area_);
     auto empty = std::make_unique<thrift::Publication>();
-    empty->area() = *area;
-    co_return empty;
+    empty->area() = area;
+    return empty;
   }
 
   auto pub = std::make_unique<thrift::Publication>();
 
-  if (filter->keyValHashes().has_value()) {
+  if (filter.keyValHashes().has_value()) {
     /*
      * 3-way sync: DUT sent us hashes, we compute the diff.
      * dumpDifference returns:
@@ -116,14 +122,14 @@ FakeKvStoreHandler::co_getKvStoreKeyValsFilteredArea(
      *   - tobeUpdatedKeys: keys DUT has that we want
      */
     *pub = dumpDifference(
-        *area, store(), filter->keyValHashes().value(), KvStoreFilters({}, {}));
+        area, store(), filter.keyValHashes().value(), KvStoreFilters({}, {}));
     XLOGF(
         DBG2,
         "[FAKE-KVSTORE] {} getKvStoreKeyValsFilteredArea: "
         "area={}, DUT sent {} hashes, returning {} keyVals, {} tobeUpdatedKeys",
         neighborName_,
-        *area,
-        filter->keyValHashes()->size(),
+        area,
+        filter.keyValHashes()->size(),
         pub->keyVals()->size(),
         pub->tobeUpdatedKeys()->size());
   } else {
@@ -133,75 +139,65 @@ FakeKvStoreHandler::co_getKvStoreKeyValsFilteredArea(
      * or matches everything during initial sync).
      */
     pub->keyVals() = store();
-    pub->area() = *area;
+    pub->area() = area;
     XLOGF(
         DBG2,
         "[FAKE-KVSTORE] {} getKvStoreKeyValsFilteredArea: "
         "area={}, no hashes, returning all {} keys",
         neighborName_,
-        *area,
+        area,
         store().size());
   }
 
-  co_return pub;
+  return pub;
 }
 
 folly::coro::Task<void>
 FakeKvStoreHandler::co_setKvStoreKeyVals(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
-  /*
-   * 3-way sync step 3: DUT sends back keys we requested.
-   * In a real KvStore, we'd merge these. For fake neighbors, we just log
-   * and optionally merge to keep our store in sync with DUT.
-   */
-
-  /* Ignore writes for an area this node does not participate in. */
-  if (*area != area_) {
-    XLOGF(
-        DBG2,
-        "[FAKE-KVSTORE] {} setKvStoreKeyVals: ignoring write for area {} != {}",
-        neighborName_,
-        *area,
-        area_);
-    co_return;
-  }
-  auto held = recordRequest(
-      thrift::FakePeerKvStoreOperation::FLOOD_WRITE, *setParams->keyVals());
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-
-    size_t numKeys = setParams->keyVals()->size();
-    XLOGF(
-        DBG2,
-        "[FAKE-KVSTORE] {} setKvStoreKeyVals: area={}, received {} keys from DUT",
-        neighborName_,
-        *area,
-        numKeys);
-
-    /*
-     * Merge incoming keys into our store (optional, but keeps stores in sync).
-     */
-    for (auto& [key, value] : *setParams->keyVals()) {
-      auto it = mutableStore().find(key);
-      if (it == mutableStore().end()) {
-        mutableStore().emplace(key, std::move(value));
-      } else {
-        /*
-         * Simple version comparison — higher version wins.
-         */
-        if (*value.version() > *it->second.version()) {
-          it->second = std::move(value);
-        }
-      }
-    }
-  }
+  auto held = *area == area_
+      ? recordRequest(
+            thrift::FakePeerKvStoreOperation::FLOOD_WRITE,
+            *setParams->keyVals())
+      : nullptr;
+  mergeReceivedKeyValues(*setParams, *area);
   if (held) {
     co_await waitForReply(
         thrift::FakePeerKvStoreOperation::FLOOD_WRITE, std::move(held));
   }
+}
 
-  co_return;
+void
+FakeKvStoreHandler::mergeReceivedKeyValues(
+    thrift::KeySetParams& params, const std::string& area) {
+  std::lock_guard<std::mutex> lock(mutex_);
+
+  /* Ignore writes for an area this node does not participate in. */
+  if (area != area_) {
+    XLOGF(
+        DBG2,
+        "[FAKE-KVSTORE] {} setKvStoreKeyVals: ignoring write for area {} != {}",
+        neighborName_,
+        area,
+        area_);
+    return;
+  }
+  XLOGF(
+      DBG2,
+      "[FAKE-KVSTORE] {} setKvStoreKeyVals: area={}, received {} keys from DUT",
+      neighborName_,
+      area,
+      params.keyVals()->size());
+
+  for (auto& [key, value] : *params.keyVals()) {
+    auto it = mutableStore().find(key);
+    if (it == mutableStore().end()) {
+      mutableStore().emplace(key, std::move(value));
+    } else if (*value.version() > *it->second.version()) {
+      it->second = std::move(value);
+    }
+  }
 }
 
 void

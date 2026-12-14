@@ -207,11 +207,15 @@ class SyntheticPeer::Impl final {
  public:
   explicit Impl(SyntheticPeerConfig config)
       : config_{validate(std::move(config))},
-        handler_{std::make_shared<FakeKvStoreHandler>(
-            config_.peerName,
-            config_.initialKeyVals ? std::move(*config_.initialKeyVals)
-                                   : makeInitialKeys(config_),
-            config_.area)},
+        handler_{
+            config_.kvStoreHandler
+                ? std::move(config_.kvStoreHandler)
+                : std::make_shared<FakeKvStoreHandler>(
+                      config_.peerName,
+                      config_.initialKeyVals
+                          ? std::move(*config_.initialKeyVals)
+                          : makeInitialKeys(config_),
+                      config_.area)},
         sparkIo_{std::make_shared<E2eSparkIo>(
             config_.ioProvider,
             config_.transportIfName.empty() ? config_.peerIfName
