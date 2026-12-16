@@ -17,6 +17,7 @@
 #include <folly/executors/IOThreadPoolExecutor.h>
 #include <thrift/lib/cpp/concurrency/ThreadManager.h>
 #include <thrift/lib/cpp2/server/ThriftServer.h>
+#include <wangle/ssl/SSLContextConfig.h>
 
 #include <openr/if/gen-cpp2/KvStore_types.h>
 #include <openr/tests/scale/FakeKvStoreHandler.h>
@@ -24,6 +25,25 @@
 #include <openr/tests/scale/TopologyGenerator.h>
 
 namespace openr {
+
+/*
+ * TLS settings for the per-neighbor KvStore servers. An Open/R DUT whose
+ * KvStore peers use only TLS needs them. Example (the Open/R files on an
+ * FBOSS switch):
+ *   certPath = "/var/facebook/x509_svc/openr_server.pem"
+ *   keyPath = "/var/facebook/x509_svc/openr_server.pem"
+ *   caPath = "/var/facebook/rootcanal/ca.pem"
+ */
+struct FakeKvStoreTls {
+  std::string certPath;
+  std::string keyPath;
+  /*
+   * CA bundle that verifies the DUT's client certificate. The servers require
+   * a client certificate.
+   */
+  std::string caPath;
+  std::string eccCurveName{"prime256v1"};
+};
 
 /*
  * FakeKvStoreManager manages per-neighbor Thrift servers for scale testing.
@@ -63,8 +83,14 @@ class FakeKvStoreManager {
    *
    * @param basePort First port number to assign (e.g., 3000)
    * @param ioThreads Number of IO threads in shared pool (default: 4)
+   * @param tls TLS settings for all servers. With them, a server accepts only
+   *            TLS clients that present a certificate signed by tls->caPath.
+   *            Without them, the servers use plaintext.
    */
-  explicit FakeKvStoreManager(uint16_t basePort, size_t ioThreads = 4);
+  explicit FakeKvStoreManager(
+      uint16_t basePort,
+      size_t ioThreads = 4,
+      std::optional<FakeKvStoreTls> tls = std::nullopt);
 
   ~FakeKvStoreManager();
 
@@ -100,6 +126,7 @@ class FakeKvStoreManager {
   /*
    * Start all Thrift servers.
    * Must be called after all neighbors are added.
+   * Throws std::runtime_error when a TLS file does not exist.
    */
   void start();
 
@@ -121,6 +148,13 @@ class FakeKvStoreManager {
    * Throws if neighbor not found.
    */
   uint16_t getPort(const std::string& neighborName) const;
+
+  /*
+   * Get the port that a neighbor's server listens on. It differs from
+   * getPort() when basePort is 0 (the OS picks the port). Valid after start().
+   * Throws if neighbor not found.
+   */
+  uint16_t getBoundPort(const std::string& neighborName) const;
 
   /*
    * Get the OpenR area assigned to a neighbor.
@@ -239,7 +273,15 @@ class FakeKvStoreManager {
 
   std::map<std::string, NeighborServer> servers_;
 
+  std::optional<FakeKvStoreTls> tls_;
+  std::shared_ptr<wangle::SSLContextConfig> sslConfig_;
+
   int64_t getNextVersion(const std::string& key);
+
+  std::shared_ptr<apache::thrift::ThriftServer> makeServer(
+      std::shared_ptr<FakeKvStoreHandler> handler, uint16_t port) const;
+
+  void checkTlsFiles() const;
 };
 
 } // namespace openr

@@ -49,6 +49,21 @@ struct TopologyConfig {
   11: optional i64 prefixSeed;
 }
 
+// TLS for the per-neighbor FakeKvStore servers. An Open/R DUT whose KvStore
+// peers use only TLS needs it. Example (the Open/R files on an FBOSS switch):
+//   certPath: "/var/facebook/x509_svc/openr_server.pem"
+//   caPath: "/var/facebook/rootcanal/ca.pem"
+struct FakeKvStoreTlsConfig {
+  // Server certificate (PEM).
+  1: string certPath;
+  // Private key (PEM). Empty = the key is in certPath.
+  2: string keyPath;
+  // CA bundle (PEM) that verifies the DUT's client certificate. The servers
+  // require a client certificate.
+  3: string caPath;
+  4: string eccCurveName = "prime256v1";
+}
+
 struct InjectionConfig {
   1: optional bool injectTopology;
   2: optional bool simulateNeighbors;
@@ -60,6 +75,8 @@ struct InjectionConfig {
   6: optional i32 fakeKeyVersionBumpIntervalSec;
   // Required when simulateNeighbors is true.
   7: optional list<string> interfaces;
+  // Unset = the FakeKvStore servers use plaintext.
+  8: optional FakeKvStoreTlsConfig fakeKvStoreTls;
 }
 
 struct ScaleTestConfig {

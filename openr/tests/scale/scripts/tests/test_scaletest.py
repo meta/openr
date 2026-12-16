@@ -72,3 +72,49 @@ class BuildConfigAreasTest(unittest.TestCase):
         doc["topology"]["areas"] = "pod"
         with self.assertRaisesRegex(ValueError, "areas must be a list"):
             _build_config(doc)
+
+
+class BuildConfigFakeKvStoreTlsTest(unittest.TestCase):
+    def test_tls_absent_yields_none(self) -> None:
+        cfg = _build_config(_base_doc())
+        self.assertIsNone(cfg.injection.fakeKvStoreTls)
+
+    def test_tls_paths_passed_through_with_defaults(self) -> None:
+        doc = _base_doc()
+        doc["injection"]["fakeKvStoreTls"] = {
+            "certPath": "/var/facebook/x509_svc/openr_server.pem",
+            "caPath": "/var/facebook/rootcanal/ca.pem",
+        }
+        tls = _build_config(doc).injection.fakeKvStoreTls
+        assert tls is not None
+        self.assertEqual("/var/facebook/x509_svc/openr_server.pem", tls.certPath)
+        self.assertEqual("", tls.keyPath)
+        self.assertEqual("/var/facebook/rootcanal/ca.pem", tls.caPath)
+        self.assertEqual("prime256v1", tls.eccCurveName)
+
+    def test_tls_key_and_curve_passed_through(self) -> None:
+        doc = _base_doc()
+        doc["injection"]["fakeKvStoreTls"] = {
+            "certPath": "/certs/server.pem",
+            "keyPath": "/certs/server.key",
+            "caPath": "/certs/ca.pem",
+            "eccCurveName": "secp384r1",
+        }
+        tls = _build_config(doc).injection.fakeKvStoreTls
+        assert tls is not None
+        self.assertEqual("/certs/server.key", tls.keyPath)
+        self.assertEqual("secp384r1", tls.eccCurveName)
+
+    def test_tls_missing_ca_raises(self) -> None:
+        doc = _base_doc()
+        doc["injection"]["fakeKvStoreTls"] = {"certPath": "/certs/server.pem"}
+        with self.assertRaisesRegex(
+            ValueError, "missing required field: injection.fakeKvStoreTls.caPath"
+        ):
+            _build_config(doc)
+
+    def test_tls_non_mapping_raises(self) -> None:
+        doc = _base_doc()
+        doc["injection"]["fakeKvStoreTls"] = "/certs/server.pem"
+        with self.assertRaisesRegex(ValueError, "fakeKvStoreTls must be a mapping"):
+            _build_config(doc)

@@ -7,6 +7,8 @@
 
 #include <openr/tests/scale/FakeKvStoreManager.h>
 
+#include <filesystem>
+
 #include <fmt/format.h>
 #include <folly/logging/xlog.h>
 
@@ -14,20 +16,72 @@
 
 namespace openr {
 
-FakeKvStoreManager::FakeKvStoreManager(uint16_t basePort, size_t ioThreads)
+namespace {
+
+std::shared_ptr<wangle::SSLContextConfig>
+makeServerSslConfig(const FakeKvStoreTls& tls) {
+  auto sslConfig = std::make_shared<wangle::SSLContextConfig>();
+  sslConfig->setCertificate(tls.certPath, tls.keyPath, "");
+  sslConfig->clientCAFiles = {tls.caPath};
+  sslConfig->clientVerification =
+      folly::SSLContext::VerifyClientCertificate::ALWAYS;
+  sslConfig->eccCurveName = tls.eccCurveName;
+  // Thrift's Rocket transport requires an ALPN
+  sslConfig->setNextProtocols(
+      **apache::thrift::ThriftServer::defaultNextProtocols());
+  sslConfig->isDefault = true;
+  return sslConfig;
+}
+
+} // namespace
+
+FakeKvStoreManager::FakeKvStoreManager(
+    uint16_t basePort, size_t ioThreads, std::optional<FakeKvStoreTls> tls)
     : basePort_{basePort},
       nextPort_{basePort},
       ioPool_{std::make_shared<folly::IOThreadPoolExecutor>(ioThreads)},
       threadManager_{
           apache::thrift::concurrency::ThreadManager::newSimpleThreadManager(
-              ioThreads)} {
+              ioThreads)},
+      tls_{std::move(tls)},
+      sslConfig_{tls_ ? makeServerSslConfig(*tls_) : nullptr} {
   threadManager_->start();
   XLOGF(
       INFO,
-      "[FAKE-KVSTORE-MGR] Created with basePort={}, ioThreads={}, cpuThreads={}",
+      "[FAKE-KVSTORE-MGR] Created with basePort={}, ioThreads={}, cpuThreads={}, tls={}",
       basePort_,
       ioThreads,
-      ioThreads);
+      ioThreads,
+      tls_ ? fmt::format("cert {}, CA {}", tls_->certPath, tls_->caPath)
+           : "off");
+}
+
+std::shared_ptr<apache::thrift::ThriftServer>
+FakeKvStoreManager::makeServer(
+    std::shared_ptr<FakeKvStoreHandler> handler, uint16_t port) const {
+  auto server = std::make_shared<apache::thrift::ThriftServer>();
+  server->setInterface(std::move(handler));
+  server->setPort(port);
+  server->setIOThreadPool(ioPool_);
+  server->setThreadManager(threadManager_);
+  if (sslConfig_) {
+    server->setSSLPolicy(apache::thrift::SSLPolicy::REQUIRED);
+    server->setSSLConfig(sslConfig_);
+  }
+  return server;
+}
+
+void
+FakeKvStoreManager::checkTlsFiles() const {
+  if (!tls_) {
+    return;
+  }
+  for (const auto& path : {tls_->certPath, tls_->keyPath, tls_->caPath}) {
+    if (!std::filesystem::exists(path)) {
+      throw std::runtime_error(
+          fmt::format("FakeKvStore TLS file not found: {}", path));
+    }
+  }
 }
 
 FakeKvStoreManager::~FakeKvStoreManager() {
@@ -59,11 +113,7 @@ FakeKvStoreManager::addNeighbor(
   ns.handler = std::make_shared<FakeKvStoreHandler>(
       neighborName, std::move(kvStore), area);
 
-  ns.server = std::make_shared<apache::thrift::ThriftServer>();
-  ns.server->setInterface(ns.handler);
-  ns.server->setPort(port);
-  ns.server->setIOThreadPool(ioPool_);
-  ns.server->setThreadManager(threadManager_);
+  ns.server = makeServer(ns.handler, port);
 
   servers_.emplace(neighborName, std::move(ns));
 
@@ -100,11 +150,7 @@ FakeKvStoreManager::addNeighbor(
   ns.handler = std::make_shared<FakeKvStoreHandler>(
       neighborName, std::move(sharedKvStore), area);
 
-  ns.server = std::make_shared<apache::thrift::ThriftServer>();
-  ns.server->setInterface(ns.handler);
-  ns.server->setPort(port);
-  ns.server->setIOThreadPool(ioPool_);
-  ns.server->setThreadManager(threadManager_);
+  ns.server = makeServer(ns.handler, port);
 
   servers_.emplace(neighborName, std::move(ns));
 
@@ -124,6 +170,8 @@ FakeKvStoreManager::start() {
     XLOG(WARN, "[FAKE-KVSTORE-MGR] Already running");
     return;
   }
+
+  checkTlsFiles();
 
   XLOGF(INFO, "[FAKE-KVSTORE-MGR] Starting {} servers...", servers_.size());
 
@@ -205,6 +253,16 @@ FakeKvStoreManager::getPort(const std::string& neighborName) const {
         fmt::format("Neighbor '{}' not found", neighborName));
   }
   return it->second.port;
+}
+
+uint16_t
+FakeKvStoreManager::getBoundPort(const std::string& neighborName) const {
+  auto it = servers_.find(neighborName);
+  if (it == servers_.end()) {
+    throw std::runtime_error(
+        fmt::format("Neighbor '{}' not found", neighborName));
+  }
+  return it->second.server->getAddress().getPort();
 }
 
 const std::string&

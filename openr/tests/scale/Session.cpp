@@ -134,6 +134,23 @@ validateAndBuildTopology(const thrift::ScaleTestConfig& cfg) {
   return topo;
 }
 
+std::optional<FakeKvStoreTls>
+fakeKvStoreTls(const thrift::ScaleTestConfig& cfg) {
+  const auto& injection = *cfg.injection();
+  if (!injection.fakeKvStoreTls().has_value()) {
+    return std::nullopt;
+  }
+  const auto& tls = *injection.fakeKvStoreTls();
+  const auto& certPath = *tls.certPath();
+  const auto& keyPath = *tls.keyPath();
+  return FakeKvStoreTls{
+      .certPath = certPath,
+      .keyPath = keyPath.empty() ? certPath : keyPath,
+      .caPath = *tls.caPath(),
+      .eccCurveName = *tls.eccCurveName(),
+  };
+}
+
 } // namespace
 
 Session::Session(const thrift::ScaleTestConfig& cfg, int basePortOverride)
@@ -160,7 +177,8 @@ Session::Session(const thrift::ScaleTestConfig& cfg, int basePortOverride)
                             ? basePortOverride
                             : cfg.injection()->fakeKvStoreBasePort().value_or(
                                   0)),
-                    /*ioThreads=*/kFakeKvStoreIoThreads)
+                    /*ioThreads=*/kFakeKvStoreIoThreads,
+                    fakeKvStoreTls(cfg))
               : nullptr),
       sparkIo_(
           cfg.injection()->simulateNeighbors().value_or(false)

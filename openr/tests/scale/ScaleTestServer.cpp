@@ -131,6 +131,25 @@ DEFINE_bool(
     true,
     "Enable per-neighbor FakeKvStore servers for KvStore sync");
 
+DEFINE_string(
+    fake_kvstore_tls_cert,
+    "",
+    "Server certificate (PEM) for the FakeKvStore servers, for example "
+    "/var/facebook/x509_svc/openr_server.pem. Empty = plaintext servers. A DUT "
+    "whose KvStore peers use only TLS needs it");
+
+DEFINE_string(
+    fake_kvstore_tls_key,
+    "",
+    "Private key (PEM) for --fake_kvstore_tls_cert. Empty = the key is in the "
+    "certificate file");
+
+DEFINE_string(
+    fake_kvstore_tls_ca,
+    "",
+    "CA bundle (PEM) that verifies the DUT's client certificate, for example "
+    "/var/facebook/rootcanal/ca.pem. Required with --fake_kvstore_tls_cert");
+
 DEFINE_int32(
     num_fake_keys_per_node,
     0,
@@ -769,8 +788,24 @@ main(int argc, char** argv) {
   if (FLAGS_enable_fake_kvstore && FLAGS_simulate_neighbors) {
     XLOG(INFO, "Setting up FakeKvStoreManager...");
 
+    std::optional<openr::FakeKvStoreTls> tls;
+    if (!FLAGS_fake_kvstore_tls_cert.empty()) {
+      if (FLAGS_fake_kvstore_tls_ca.empty()) {
+        XLOG(
+            ERR,
+            "--fake_kvstore_tls_ca is required with --fake_kvstore_tls_cert");
+        return 1;
+      }
+      tls = openr::FakeKvStoreTls{
+          .certPath = FLAGS_fake_kvstore_tls_cert,
+          .keyPath = FLAGS_fake_kvstore_tls_key.empty()
+              ? FLAGS_fake_kvstore_tls_cert
+              : FLAGS_fake_kvstore_tls_key,
+          .caPath = FLAGS_fake_kvstore_tls_ca,
+      };
+    }
     kvManager = std::make_unique<openr::FakeKvStoreManager>(
-        FLAGS_fake_kvstore_base_port, 32);
+        FLAGS_fake_kvstore_base_port, 32, std::move(tls));
 
     /*
      * Use the centralized neighbor list

@@ -40,6 +40,7 @@ from openr.tests.scale.ScaleTestServer.thrift_clients import ScaleTestServer
 from openr.tests.scale.ScaleTestServer.thrift_types import (
     DutConnection,
     DutRole,
+    FakeKvStoreTlsConfig,
     InjectionConfig,
     LinkRef,
     ScaleTestConfig,
@@ -50,6 +51,35 @@ from openr.tests.scale.scripts.scaletest_stream import (
     stream_handlers,
 )
 from thrift.python.client import get_client
+
+
+def _build_fake_kvstore_tls(inj_in: Mapping[str, Any]) -> FakeKvStoreTlsConfig | None:
+    """Build the optional ``injection.fakeKvStoreTls`` section, for example::
+
+    fakeKvStoreTls:
+      certPath: /var/facebook/x509_svc/openr_server.pem
+      caPath: /var/facebook/rootcanal/ca.pem
+    """
+    tls_in = inj_in.get("fakeKvStoreTls")
+    if tls_in is None:
+        return None
+    if not isinstance(tls_in, dict):
+        raise ValueError(
+            f"injection.fakeKvStoreTls must be a mapping (got {type(tls_in).__name__})"
+        )
+    for key in ("certPath", "caPath"):
+        if not tls_in.get(key):
+            raise ValueError(
+                f"YAML config missing required field: injection.fakeKvStoreTls.{key}"
+            )
+    optional = {
+        key: str(tls_in[key]) for key in ("keyPath", "eccCurveName") if key in tls_in
+    }
+    return FakeKvStoreTlsConfig(
+        certPath=str(tls_in["certPath"]),
+        caPath=str(tls_in["caPath"]),
+        **optional,
+    )
 
 
 def _build_config(doc: Mapping[str, Any]) -> ScaleTestConfig:
@@ -123,6 +153,7 @@ def _build_config(doc: Mapping[str, Any]) -> ScaleTestConfig:
             else None
         ),
         interfaces=(list(inj_in["interfaces"]) if "interfaces" in inj_in else None),
+        fakeKvStoreTls=_build_fake_kvstore_tls(inj_in),
     )
 
     return ScaleTestConfig(dut=dut, topology=topology, injection=injection)
