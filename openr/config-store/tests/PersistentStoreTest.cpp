@@ -70,7 +70,7 @@ TEST(PersistentStoreTest, LoadStoreEraseTest) {
   // Data types to store/load
   const std::pair<std::string, std::string> keyVal2{"key2", "8375"};
   const std::pair<std::string, thrift::PrefixMetrics> keyVal3{"key3", metrics};
-  const std::string val2 = "5321";
+  const std::string binaryValue{"\xc8\0\n", 3};
 
   {
     PersistentStoreWrapper store(tid);
@@ -94,13 +94,12 @@ TEST(PersistentStoreTest, LoadStoreEraseTest) {
     EXPECT_EQ(keyVal3.second, responseLoadKey3.value());
 
     // Try overriding stuff
-    EXPECT_NE(val2, keyVal2.second);
-    auto responseOverrideKey2 = store->store(keyVal2.first, val2).get();
+    auto responseOverrideKey2 = store->store(keyVal2.first, binaryValue).get();
     EXPECT_EQ(folly::Unit(), responseOverrideKey2);
 
     auto responseReloadKey2 = store->load(keyVal2.first).get();
     EXPECT_TRUE(responseReloadKey2);
-    EXPECT_EQ(val2, *responseReloadKey2);
+    EXPECT_EQ(binaryValue, *responseReloadKey2);
     EXPECT_NE(keyVal2.second, *responseReloadKey2);
 
     // Try some wrong stuff
@@ -131,7 +130,7 @@ TEST(PersistentStoreTest, LoadStoreEraseTest) {
 
     auto responseReReLoadKey2 = store->load(keyVal2.first).get();
     EXPECT_TRUE(responseReReLoadKey2);
-    EXPECT_EQ(val2, *responseReReLoadKey2);
+    EXPECT_EQ(binaryValue, *responseReReLoadKey2);
 
     // Erase key before we end the test
     store->erase(keyVal2.first).get();
