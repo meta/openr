@@ -26,13 +26,6 @@ from openr.py.openr.cli.clis import (
 from openr.py.openr.cli.utils.options import breeze_option, OPTIONS, str2cert
 from thrift.python.exceptions import ApplicationError, TransportError
 
-try:
-    from fastcli.click import inject_fastcli
-except ModuleNotFoundError as error:
-    if error.name != "fastcli":
-        raise
-    inject_fastcli = None
-
 
 @click.group(name="breeze", cls=baseGroup.deduceCommandGroup)
 # make host eager (option callback is called before others) sice some default
@@ -100,8 +93,6 @@ def main() -> None:
 
     # attach CLI commands
     main_cli = get_breeze_cli()
-    if inject_fastcli is not None:
-        inject_fastcli(main_cli)
 
     try:
         main_cli()
