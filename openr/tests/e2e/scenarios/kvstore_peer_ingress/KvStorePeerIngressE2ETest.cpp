@@ -108,7 +108,7 @@ sendUnderPressure(Client& peer, const thrift::KeySetParams& load) {
       co_return true;
     }
   }
-  result.throwIfFailed();
+  result.throwUnlessValue();
   co_return false;
 }
 

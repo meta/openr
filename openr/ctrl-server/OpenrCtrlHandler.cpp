@@ -1778,7 +1778,7 @@ OpenrCtrlHandler::semifuture_subscribeAndGetFibDetail() {
       [stream = std::move(stream)](
           folly::Try<std::unique_ptr<thrift::RouteDatabaseDetail>>&&
               db) mutable {
-        db.throwIfFailed();
+        db.throwUnlessValue();
         return apache::thrift::ResponseAndServerStream<
             thrift::RouteDatabaseDetail,
             thrift::RouteDatabaseDeltaDetail>{
