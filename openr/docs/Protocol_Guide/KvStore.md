@@ -70,7 +70,7 @@ and server. Some examples are:
  *          thrift::KeyGetParams => parameters to get specific K-V pairs
  * @return: thrift::Publication
  */
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 co_getKvStoreKeyVals(std::string area, thrift::KeyGetParams keyGetParams)
 
 /*
@@ -78,7 +78,7 @@ co_getKvStoreKeyVals(std::string area, thrift::KeyGetParams keyGetParams)
  *          thrift::KeySetParams => parameters to set specific K-V pairs
  * @return: folly::Unit
  */
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 co_setKvStoreKeyVals(std::string area, thrift::KeySetParams keySetParams)
 
 /*
@@ -86,7 +86,7 @@ co_setKvStoreKeyVals(std::string area, thrift::KeySetParams keySetParams)
  *          thrift::KeySetParams => parameters to set specific K-V pairs
  * @return: thrift::SetKvStoreKeyVals
  */
-folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
 co_setKvStoreKeyValues(std::string area, thrift::KeySetParams keySetParams)
 
 /*
@@ -94,7 +94,7 @@ co_setKvStoreKeyValues(std::string area, thrift::KeySetParams keySetParams)
  *          thrift::KeyDumpParams => parameters to dump ALL K-V pairs
  * @return: thrift::Publication WITHOUT `value`(serialized binary data)
  */
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 co_dumpKvStoreHashes(std::string area, thrift::KeyDumpParams keyDumpParams);
 
 /*
@@ -117,7 +117,7 @@ folly::SemiFuture<std::unique_ptr<SelfOriginatedKeyVals>>
  * @params: area => area to dump KvStore peers from
  * @return: thrift::PeersMap => map of peers KvStore is subscribed to
  */
-folly::coro::Task<std::unique_ptr<thrift::PeersMap>>
+folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
 co_getKvStorePeers(std::string area);
 
 /*
@@ -138,7 +138,7 @@ folly::SemiFuture<folly::Unit> semifuture_deleteKvStorePeers(
  * @params: selectAreas => set of areas to retrieve area summary
  * @return: thrift::KvStoreAreaSummary => counters, key-vals, peers, etc.
  */
-folly::coro::Task<std::unique_ptr<std::vector<thrift::KvStoreAreaSummary>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<thrift::KvStoreAreaSummary>>>
   co_getKvStoreAreaSummaryInternal(
       std::set<std::string> selectAreas = {});
 
