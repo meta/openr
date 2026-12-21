@@ -8,6 +8,9 @@
 import ssl
 
 import bunch
+from openr.py.openr.cli.utils.default_option_overrides import (
+    validateOpenrCtrlTlsOptions,
+)
 from openr.py.openr.cli.utils.options import getDefaultOptions
 from openr.thrift.OpenrCtrlCpp.thrift_clients import OpenrCtrlCpp as OpenrCtrlCppClient
 from openr.thrift.Platform.thrift_clients import FibService as FibServiceClient
@@ -42,6 +45,20 @@ def get_ssl_context(
         )
         ssl_context.load_verify_locations(cafile=options.ca_file)
     return ssl_context
+
+
+def get_openr_ctrl_ssl_context(
+    host: str,
+    options: bunch.Bunch,
+) -> SSLContext | None:
+    """
+    Get the ssl context for an Open/R ctrl client. `validateOpenrCtrlTlsOptions`
+    raises when the host requires TLS that the options cannot give, so the
+    client never connects to that host in plaintext.
+    """
+
+    validateOpenrCtrlTlsOptions(host, options)
+    return get_ssl_context(options)
 
 
 def get_fib_agent_client(
@@ -118,40 +135,17 @@ def get_openr_ctrl_cpp_sync_client(
 
     options = options if options else getDefaultOptions(host)
 
-    # Create and return client
-    ssl_context: SSLContext | None = get_ssl_context(options)
-    try:
-        client = get_sync_client(
-            OpenrCtrlCppClient,
-            host=host,
-            port=options.openr_ctrl_port,
-            timeout=(options.timeout / 1000),  # NOTE: Timeout expected is in seconds
-            client_type=client_type,
-            ssl_context=ssl_context,
-            ssl_timeout=(
-                options.timeout / 1000
-            ),  # NOTE: Timeout expected is in seconds
-        )
-    except TransportError as e:
-        if ssl_context is not None:
-            # cannot establish tls, fallback to plain text
-            client = get_sync_client(
-                OpenrCtrlCppClient,
-                host=host,
-                port=options.openr_ctrl_port,
-                timeout=(
-                    options.timeout / 1000
-                ),  # NOTE: Timeout expected is in seconds
-                client_type=client_type,
-                ssl_context=None,
-                ssl_timeout=(
-                    options.timeout / 1000
-                ),  # NOTE: Timeout expected is in seconds
-            )
-        else:
-            raise e
-
-    return client
+    # Create and return client. A TLS error raises TransportError. The client
+    # does not retry in plaintext.
+    return get_sync_client(
+        OpenrCtrlCppClient,
+        host=host,
+        port=options.openr_ctrl_port,
+        timeout=(options.timeout / 1000),  # NOTE: Timeout expected is in seconds
+        client_type=client_type,
+        ssl_context=get_openr_ctrl_ssl_context(host, options),
+        ssl_timeout=(options.timeout / 1000),  # NOTE: Timeout expected is in seconds
+    )
 
 
 def get_openr_ctrl_cpp_client(
@@ -169,37 +163,14 @@ def get_openr_ctrl_cpp_client(
 
     options = options if options else getDefaultOptions(host)
 
-    # Create and return client
-    ssl_context: SSLContext | None = get_ssl_context(options)
-    try:
-        client = get_client(
-            OpenrCtrlCppClient,
-            host=host,
-            port=options.openr_ctrl_port,
-            timeout=(options.timeout / 1000),  # NOTE: Timeout expected is in seconds
-            client_type=client_type,
-            ssl_context=ssl_context,
-            ssl_timeout=(
-                options.timeout / 1000
-            ),  # NOTE: Timeout expected is in seconds
-        )
-    except TransportError as e:
-        if ssl_context is not None:
-            # cannot establish tls, fallback to plain text
-            client = get_client(
-                OpenrCtrlCppClient,
-                host=host,
-                port=options.openr_ctrl_port,
-                timeout=(
-                    options.timeout / 1000
-                ),  # NOTE: Timeout expected is in seconds
-                client_type=client_type,
-                ssl_context=None,
-                ssl_timeout=(
-                    options.timeout / 1000
-                ),  # NOTE: Timeout expected is in seconds
-            )
-        else:
-            raise e
-
-    return client
+    # Create and return client. A TLS error raises TransportError when the
+    # client connects. The client does not retry in plaintext.
+    return get_client(
+        OpenrCtrlCppClient,
+        host=host,
+        port=options.openr_ctrl_port,
+        timeout=(options.timeout / 1000),  # NOTE: Timeout expected is in seconds
+        client_type=client_type,
+        ssl_context=get_openr_ctrl_ssl_context(host, options),
+        ssl_timeout=(options.timeout / 1000),  # NOTE: Timeout expected is in seconds
+    )

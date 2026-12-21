@@ -13,5 +13,13 @@ def isEbbDevice(host: str) -> bool:
     return False
 
 
+def validateOpenrCtrlTlsOptions(host: str, options: Bunch) -> None:
+    """
+    Raise if an Open/R ctrl client must not connect to `host` with `options`.
+    The open source build adds no TLS requirement.
+    """
+    return None
+
+
 def getDefaultOption(options: Bunch, name: str) -> Any:
     return options[name]
