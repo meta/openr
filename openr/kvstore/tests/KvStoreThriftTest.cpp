@@ -421,7 +421,7 @@ INSTANTIATE_TEST_SUITE_P(
  * +-------------+-------+-------------+---------------------------+
  */
 TEST_P(KvStoreThriftTestFixtureWithAreaParams, PublishPeerStateCountersTest) {
-  fb303::fbData->resetAllData();
+  fb303::fbData.ref().resetAllData();
 
   const std::string node1{"node-1"};
   const std::string node2{"node-2"};
@@ -467,7 +467,7 @@ TEST_P(KvStoreThriftTestFixtureWithAreaParams, PublishPeerStateCountersTest) {
   int64_t fullSyncDurationBefore{0}, fullSyncDurationAfter{0};
 
   evb.scheduleTimeout(std::chrono::milliseconds(200), [&]() noexcept {
-    auto allCounters = fb303::fbData->getCounters();
+    auto allCounters = fb303::fbData.ref().getCounters();
 
     // Get number of IDLE peers
     auto numIdlePeer = allCounters[idleKeyStr];
@@ -502,7 +502,7 @@ TEST_P(KvStoreThriftTestFixtureWithAreaParams, PublishPeerStateCountersTest) {
   });
 
   evb.scheduleTimeout(std::chrono::milliseconds(1000), [&]() noexcept {
-    auto allCounters = fb303::fbData->getCounters();
+    auto allCounters = fb303::fbData.ref().getCounters();
 
     // Get number of IDLE peers
     auto numIdlePeer = allCounters[idleKeyStr];
@@ -543,7 +543,7 @@ TEST_P(KvStoreThriftTestFixtureWithAreaParams, PublishPeerStateCountersTest) {
   });
 
   evb.scheduleTimeout(std::chrono::milliseconds(2000), [&]() noexcept {
-    auto allCounters = fb303::fbData->getCounters();
+    auto allCounters = fb303::fbData.ref().getCounters();
 
     // Get number of IDLE peers
     auto numIdlePeer = allCounters[idleKeyStr];
@@ -591,7 +591,7 @@ TEST_P(KvStoreThriftTestFixtureWithAreaParams, PublishPeerStateCountersTest) {
  */
 TEST_F(KvStoreThriftTestFixture, UnidirectionThriftFullSync) {
   // Reset fb303 data for every test to make sure clean startup
-  facebook::fb303::fbData->resetAllData();
+  facebook::fb303::fbData.ref().resetAllData();
 
   // spin up 2 kvStore instances and thriftServers
   const std::string node1{"node-1"};
@@ -662,7 +662,7 @@ TEST_F(KvStoreThriftTestFixture, UnidirectionThriftFullSync) {
       std::chrono::milliseconds(1000) +
           std::chrono::milliseconds(Constants::kCounterSubmitInterval),
       [&]() noexcept {
-        auto counters = facebook::fb303::fbData->getCounters();
+        auto counters = facebook::fb303::fbData.ref().getCounters();
 
         // check key existence
         ASSERT_EQ(1, counters.count("kvstore.thrift.num_full_sync.count"));
