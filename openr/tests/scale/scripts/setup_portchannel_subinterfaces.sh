@@ -113,6 +113,22 @@ no interface ${EOS_BASE}.${VLAN_ID}"
 end"
     FastCli -p 15 -c "$CLI_CMDS" 2>/dev/null || true
 
+    # EOS deletes the Linux netdevs asynchronously; wait for them to disappear
+    # before recreating the sub-interfaces.
+    for _wait in $(seq 1 30); do
+        _leftover=""
+        for i in $(seq 0 $((NUM_VLANS - 1))); do
+            if ip link show "${LINUX_IF}.$((START_VLAN + i))" >/dev/null 2>&1; then
+                _leftover=1
+                break
+            fi
+        done
+        if [ -z "$_leftover" ]; then
+            break
+        fi
+        sleep 1
+    done
+
     # Create fresh EOS routed sub-interfaces with IP addresses
     echo "Configuring EOS routed sub-interfaces on $EOS_BASE..."
     CLI_CMDS="configure"
@@ -133,6 +149,22 @@ end"
     FastCli -p 15 -c "$CLI_CMDS"
     echo "EOS sub-interfaces configured."
     echo ""
+
+    # EOS creates the Linux netdevs asynchronously; wait for them to appear
+    # before configuring addresses.
+    for _wait in $(seq 1 15); do
+        _missing=""
+        for i in $(seq 0 $((NUM_VLANS - 1))); do
+            if ! ip link show "${LINUX_IF}.$((START_VLAN + i))" >/dev/null 2>&1; then
+                _missing=1
+                break
+            fi
+        done
+        if [ -z "$_missing" ]; then
+            break
+        fi
+        sleep 1
+    done
 fi
 
 echo ""
@@ -145,12 +177,21 @@ for i in $(seq 0 $((NUM_VLANS - 1))); do
     VLAN_ID=$((START_VLAN + i))
     VLAN_IF="${LINUX_IF}.${VLAN_ID}"
 
-    # Create VLAN interface only if EOS/FastCli did not already create it
+    # Create VLAN interface only if EOS/FastCli did not already create it.
+    # EOS may create the netdev between the check and the add, so a failed
+    # add is benign when the netdev now exists.
     if ip link show "$VLAN_IF" >/dev/null 2>&1; then
         echo "  $VLAN_IF already exists (created by EOS), skipping ip link add"
     else
         echo "  Creating $VLAN_IF (VLAN ID $VLAN_ID)..."
-        ip link add link "$LINUX_IF" name "$VLAN_IF" type vlan id "$VLAN_ID"
+        if ! ip link add link "$LINUX_IF" name "$VLAN_IF" type vlan id "$VLAN_ID" 2>/dev/null; then
+            if ip link show "$VLAN_IF" >/dev/null 2>&1; then
+                echo "  $VLAN_IF appeared during setup (created by EOS), continuing"
+            else
+                echo "  Error: failed to create $VLAN_IF"
+                exit 1
+            fi
+        fi
     fi
 
     # Bring up the interface
@@ -229,8 +270,6 @@ else
 fi
 
 echo ""
-echo "Port-channel sub-interface setup complete!"
-echo ""
 echo "OpenR: ensure include_interface_regexes matches these sub-interfaces"
 echo "  (e.g. 'po[0-9]{6}\\.[0-9]+\$') in the LOADED config (/etc/openr_config),"
 echo "  not just a persistent copy. New interfaces are picked up without a restart"
@@ -242,3 +281,5 @@ if command -v FastCli >/dev/null 2>&1; then
 else
     echo "  for i in \$(seq $START_VLAN $((START_VLAN + NUM_VLANS - 1))); do sudo ip link delete ${LINUX_IF}.\$i; done"
 fi
+echo ""
+echo "Port-channel sub-interface setup complete!"
