@@ -444,17 +444,18 @@ Spark::Spark(
   prepareSocket();
 
   // Initialize some stat keys
-  fb303::fbData->addStatExportType(
+  fb303::fbData.ref().addStatExportType(
       "spark.invalid_keepalive.invalid_version", fb303::SUM);
-  fb303::fbData->addStatExportType(
+  fb303::fbData.ref().addStatExportType(
       "spark.invalid_keepalive.missing_v4_addr", fb303::SUM);
-  fb303::fbData->addStatExportType(
+  fb303::fbData.ref().addStatExportType(
       "spark.invalid_keepalive.different_subnet", fb303::SUM);
-  fb303::fbData->addStatExportType(
+  fb303::fbData.ref().addStatExportType(
       "spark.invalid_keepalive.looped_packet", fb303::SUM);
-  fb303::fbData->addStatExportType(
+  fb303::fbData.ref().addStatExportType(
       "slo.neighbor_discovery.time_ms", fb303::AVG);
-  fb303::fbData->addStatExportType("slo.neighbor_restart.time_ms", fb303::AVG);
+  fb303::fbData.ref().addStatExportType(
+      "slo.neighbor_restart.time_ms", fb303::AVG);
 }
 
 /**
@@ -640,14 +641,14 @@ Spark::sanityCheckMsg(
   std::string myNodeName = getMyNodeName(ifName);
   if (neighborName == myNodeName) {
     XLOGF(DBG3, "[Sanity Check] Ignore packet from self node: {}", myNodeName);
-    fb303::fbData->addStatValue(
+    fb303::fbData.ref().addStatValue(
         "spark.invalid_keepalive.looped_packet", 1, fb303::SUM);
     return PacketValidationResult::SKIP;
   }
 
   if (neighborName.empty()) {
     XLOG(DBG3, "[Sanity Check] Ignore packet from node with no name");
-    fb303::fbData->addStatValue(
+    fb303::fbData.ref().addStatValue(
         "spark.invalid_keepalive.empty_neighbor_name", 1, fb303::SUM);
     return PacketValidationResult::SKIP;
   }
@@ -727,10 +728,11 @@ Spark::parsePacket(
   ifName = res.value();
 
   // update counters for packets received, dropped and processed
-  fb303::fbData->addStatValue("spark.packet_recv", 1, fb303::SUM);
+  fb303::fbData.ref().addStatValue("spark.packet_recv", 1, fb303::SUM);
 
   // update counters for total size of packets received
-  fb303::fbData->addStatValue("spark.packet_recv_size", bytesRead, fb303::SUM);
+  fb303::fbData.ref().addStatValue(
+      "spark.packet_recv_size", bytesRead, fb303::SUM);
 
   if (!shouldProcessPacket(ifName, clientAddr.getIPAddress())) {
     XLOGF(
@@ -739,11 +741,11 @@ Spark::parsePacket(
         ifName,
         clientAddr.getAddressStr());
 
-    fb303::fbData->addStatValue("spark.packet_dropped", 1, fb303::SUM);
+    fb303::fbData.ref().addStatValue("spark.packet_dropped", 1, fb303::SUM);
     return false;
   }
 
-  fb303::fbData->addStatValue("spark.packet_processed", 1, fb303::SUM);
+  fb303::fbData.ref().addStatValue("spark.packet_processed", 1, fb303::SUM);
 
   if (bytesRead >= 0) {
     XLOGF(DBG3, "Read a total of {} bytes from fd {}", bytesRead, mcastFd_);
@@ -803,7 +805,7 @@ Spark::validateV4AddressSubnet(
         ERR,
         "[SparkHandshakeMsg] Invalid ipv4 address from ifName: {}",
         ifName);
-    fb303::fbData->addStatValue(
+    fb303::fbData.ref().addStatValue(
         "spark.handshake.invalid_v4_addr", 1, fb303::SUM);
     return PacketValidationResult::FAILURE;
   }
@@ -819,7 +821,7 @@ Spark::validateV4AddressSubnet(
         toString(neighV4Addr),
         myV4Addr.str(),
         +myV4PrefixLen);
-    fb303::fbData->addStatValue(
+    fb303::fbData.ref().addStatValue(
         "spark.handshake.different_subnet", 1, fb303::SUM);
     return PacketValidationResult::FAILURE;
   }
@@ -1049,9 +1051,10 @@ Spark::sendHandshakeMsg(
   auto& neighbor = ifNeighbors.at(neighborName);
   neighbor.lastHandshakeMsgSentAt = getCurrentTime<std::chrono::milliseconds>();
 
-  fb303::fbData->addStatValue(
+  fb303::fbData.ref().addStatValue(
       "spark.handshake.bytes_sent", packetBuffer_.size(), fb303::SUM);
-  fb303::fbData->addStatValue("spark.handshake.packet_sent", 1, fb303::SUM);
+  fb303::fbData.ref().addStatValue(
+      "spark.handshake.packet_sent", 1, fb303::SUM);
 
   XLOGF(
       DBG2,
@@ -1144,9 +1147,10 @@ Spark::sendHeartbeatMsg(std::string const& ifName) {
         getCurrentTime<std::chrono::milliseconds>();
   }
 
-  fb303::fbData->addStatValue(
+  fb303::fbData.ref().addStatValue(
       "spark.heartbeat.bytes_sent", packetBuffer_.size(), fb303::SUM);
-  fb303::fbData->addStatValue("spark.heartbeat.packet_sent", 1, fb303::SUM);
+  fb303::fbData.ref().addStatValue(
+      "spark.heartbeat.packet_sent", 1, fb303::SUM);
 
   XLOGF(
       DBG2,
@@ -1679,7 +1683,8 @@ Spark::processHelloMsg(
         remoteVersion,
         neighborName,
         *kVersion_.lowestSupportedVersion());
-    fb303::fbData->addStatValue("spark.hello.invalid_version", 1, fb303::SUM);
+    fb303::fbData.ref().addStatValue(
+        "spark.hello.invalid_version", 1, fb303::SUM);
     return;
   }
 
@@ -2116,7 +2121,7 @@ Spark::processHandshakeMsg(
        * for backward compatibility: if the peer is still advertising
        * default area (0), it would be considered a match
        */
-      fb303::fbData->addStatValue(
+      fb303::fbData.ref().addStatValue(
           "spark.hello.default_area_rcvd", 1, fb303::SUM);
     } else {
       XLOGF(
@@ -2350,9 +2355,9 @@ Spark::sendHelloMsg(
   }
 
   // update telemetry for SparkHelloMsg
-  fb303::fbData->addStatValue(
+  fb303::fbData.ref().addStatValue(
       "spark.hello.bytes_sent", packetBuffer_.size(), fb303::SUM);
-  fb303::fbData->addStatValue("spark.hello.packet_sent", 1, fb303::SUM);
+  fb303::fbData.ref().addStatValue("spark.hello.packet_sent", 1, fb303::SUM);
 
   XLOGF(
       DBG2,
@@ -2772,29 +2777,30 @@ Spark::updateGlobalCounters() {
     for (auto const& [_, neighbor] : ifaceNeighbors.second) {
       adjacentNeighborCount +=
           neighbor.state == thrift::SparkNeighState::ESTABLISHED;
-      fb303::fbData->setCounter(
+      fb303::fbData.ref().setCounter(
           "spark.rtt_latest_us." + neighbor.nodeName,
           neighbor.rttLatest.count());
     }
   }
-  fb303::fbData->setCounter(
+  fb303::fbData.ref().setCounter(
       "spark.num_tracked_interfaces", sparkNeighbors_.size());
 
-  fb303::fbData->setCounter(
+  fb303::fbData.ref().setCounter(
       "spark.num_tracked_neighbors", trackedNeighborCount);
   CHECK_EQ(trackedNeighborCount, numTotalNeighbors_);
-  fb303::fbData->setCounter(
+  fb303::fbData.ref().setCounter(
       "spark.num_adjacent_neighbors", adjacentNeighborCount);
   /*
    * Established neighbor could should be less than active neighbor
    * count (the latter include restarting neighbors too.)
    */
   CHECK_LE(adjacentNeighborCount, numActiveNeighbors_);
-  fb303::fbData->setCounter(
+  fb303::fbData.ref().setCounter(
       "spark.tracked_adjacent_neighbors_diff",
       trackedNeighborCount - adjacentNeighborCount);
-  fb303::fbData->setCounter("spark.my_seq_num", mySeqNum_);
-  fb303::fbData->setCounter("spark.pending_timers", getEvb()->timer().count());
+  fb303::fbData.ref().setCounter("spark.my_seq_num", mySeqNum_);
+  fb303::fbData.ref().setCounter(
+      "spark.pending_timers", getEvb()->timer().count());
 }
 
 // This is a static function
@@ -2826,7 +2832,7 @@ Spark::getNeighborArea(
 
   if (candidateAreas.empty()) {
     XLOGF(ERR, "No matching area found for neighbor: {}", peerNodeName);
-    fb303::fbData->addStatValue("spark.neighbor_no_area", 1, fb303::COUNT);
+    fb303::fbData.ref().addStatValue("spark.neighbor_no_area", 1, fb303::COUNT);
     return std::nullopt;
   } else if (candidateAreas.size() > 1) {
     XLOGF(
@@ -2834,7 +2840,7 @@ Spark::getNeighborArea(
         "Multiple area found for neighbor: {}. Will use lowest candidate area: {}",
         peerNodeName,
         *candidateAreas.begin());
-    fb303::fbData->addStatValue(
+    fb303::fbData.ref().addStatValue(
         "spark.neighbor_multiple_area", 1, fb303::COUNT);
   }
   return *candidateAreas.begin();
