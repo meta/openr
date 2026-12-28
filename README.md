@@ -82,7 +82,7 @@ your system and follows the traditional cmake build steps below.
 ### One Step Build - Ubuntu
 
 We've provided a script, `build/build_openr.sh`, tested on Ubuntu LTS releases.
-It uses `gendeps.py` to install all necessary dependencies and compile and install
+It uses `getdeps.py` to install all necessary dependencies and compile and install
 the OpenR C++ binaries. Please modify the script as needed for
 your platform. Also, note that some library dependencies require a newer version
 than provided by the default package manager on the system and hence we are
@@ -127,7 +127,7 @@ build entry point.
 
 ### Docker Building / Usage
 
-OpenR now has a `Dockerfile`. It uses `gendeps.py` to build all dependencies + OpenR.
+OpenR now has a `Dockerfile`. It uses `getdeps.py` to build all dependencies + OpenR.
 
 ```console
 docker build --network host .
