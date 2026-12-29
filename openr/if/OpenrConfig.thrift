@@ -545,6 +545,25 @@ struct AreaConfig {
    * per-region area_ids for multi-region peering.
    */
   8: optional bool per_region;
+
+  /**
+   * If true, the base metric of each adjacency in this area comes from the
+   * provided one-way latency of its interface. Requires
+   * link_monitor_config.use_rtt_metric = false: Open/R rejects the config at
+   * startup if both are true.
+   * Example: true on the RB_RB_PLANE area of an activated plane.
+   */
+  9: optional bool use_latency_metric;
+
+  /**
+   * [Soft-Drain]
+   *
+   * Soft-drained node increment for this area. When set, it replaces the
+   * node-wide softdrained_node_increment in this area. Must be > 0: Open/R
+   * rejects the config at startup if the value is 0 or less.
+   * Example: 100000 on the RB_RB_PLANE area.
+   */
+  10: optional i32 softdrained_node_increment;
 }
 
 @cpp.MinimizePadding

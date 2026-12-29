@@ -123,6 +123,42 @@ TEST(ConfigTest, PopulateAreaConfig) {
     EXPECT_THROW((Config(confInvalidAreaPolicy)), std::invalid_argument);
   }
 
+  // use_latency_metric requires use_rtt_metric = false
+  {
+    auto areaConfig = getAreaConfig("1");
+    areaConfig.use_latency_metric() = true;
+    auto confLatency = getBasicOpenrConfig();
+    confLatency.areas()->emplace_back(areaConfig);
+
+    confLatency.link_monitor_config()->use_rtt_metric() = true;
+    EXPECT_THROW((Config(confLatency)), std::invalid_argument);
+
+    confLatency.link_monitor_config()->use_rtt_metric() = false;
+    EXPECT_NO_THROW((Config(confLatency)));
+
+    areaConfig.use_latency_metric() = false;
+    auto confLatencyOff = getBasicOpenrConfig();
+    confLatencyOff.areas()->emplace_back(areaConfig);
+    confLatencyOff.link_monitor_config()->use_rtt_metric() = true;
+    EXPECT_NO_THROW((Config(confLatencyOff)));
+  }
+
+  // per-area soft-drained node increment must be > 0
+  {
+    auto areaConfig = getAreaConfig("1");
+    for (const int32_t invalidIncrement : {0, -1}) {
+      areaConfig.softdrained_node_increment() = invalidIncrement;
+      auto confInvalidIncrement = getBasicOpenrConfig();
+      confInvalidIncrement.areas()->emplace_back(areaConfig);
+      EXPECT_THROW((Config(confInvalidIncrement)), std::invalid_argument);
+    }
+
+    areaConfig.softdrained_node_increment() = 1;
+    auto confValidIncrement = getBasicOpenrConfig();
+    confValidIncrement.areas()->emplace_back(areaConfig);
+    EXPECT_NO_THROW((Config(confValidIncrement)));
+  }
+
   // non-empty interface regex
   {
     openr::thrift::AreaConfig areaConfig;

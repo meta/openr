@@ -110,6 +110,24 @@ Config::populateAreaConfig() {
       }
     }
 
+    if (areaConf.use_latency_metric().value_or(false) &&
+        *config_.link_monitor_config()->use_rtt_metric()) {
+      throw std::invalid_argument(
+          fmt::format(
+              "use_latency_metric of area {} requires use_rtt_metric = false",
+              *areaConf.area_id()));
+    }
+
+    if (auto increment = areaConf.softdrained_node_increment()) {
+      if (*increment <= 0) {
+        throw std::invalid_argument(
+            fmt::format(
+                "softdrained_node_increment ({}) of area {} should be > 0",
+                *increment,
+                *areaConf.area_id()));
+      }
+    }
+
     if (!areaConfigs_.emplace(*areaConf.area_id(), areaConf).second) {
       throw std::invalid_argument(
           fmt::format("Duplicate area config id: {}", *areaConf.area_id()));
