@@ -6,6 +6,7 @@ with every route announcement. This document describes the route representation
 in detail.
 
 ## Design Rationale
+
 ---
 
 Simplicity and flexibility are the two main criteria that we considered into the
@@ -19,6 +20,7 @@ influenced the design. The key takeaways
 - Path tracing
 
 ## Definitions
+
 ---
 
 ### `transitive`
@@ -33,6 +35,7 @@ The route attribute that can be altered by the policy during route
 re-distribution at Area Border. `immutable` is the opposite of `mutable`.
 
 ## Attributes
+
 ---
 
 ### > `prefix`
@@ -109,6 +112,7 @@ the planes is reduced greatly compared to others because of maintenance or
 device failure.
 
 ## Thrift Struct
+
 ---
 
 Refer to

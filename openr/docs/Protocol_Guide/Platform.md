@@ -1,6 +1,7 @@
 # Platform - Interactions with HW
 
 ## Introduction
+
 ---
 
 Open/R relies on `Platform` layer to provide the service to program routes( i.e.
@@ -18,11 +19,13 @@ For example:
 > directly interacting with `NetlinkProtocolSocket` via Linux Kernel Interface.
 
 ## Inter-Module Communications
+
 ---
 
 ![Platform Architecture](https://user-images.githubusercontent.com/51382140/90934844-e09a8f00-e3b6-11ea-9695-cb9836240118.png)
 
 ## Thrift APIs
+
 ---
 
 ### Unicast Route APIs
@@ -108,6 +111,7 @@ For more information, checkout
 - [if/Platform.thrift](https://github.com/facebook/openr/blob/master/openr/if/Platform.thrift)
 
 ## Deep Dive
+
 ---
 
 ### Support on Linux Platform

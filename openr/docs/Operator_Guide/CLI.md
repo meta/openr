@@ -14,6 +14,7 @@ includes:
 - Add/Del/Modify keys in KvStore
 
 ## How it Works
+
 ---
 
 All Open/R modules expose various Thrift APIs to access their internal state
@@ -23,6 +24,7 @@ for each module which Breeze leverages to talk to Open/R, retrieve information,
 and display it
 
 ## How to use `breeze`
+
 ---
 
 Breeze is very intuitive to use. Just do `--help` at any stage to see options,
@@ -101,6 +103,7 @@ fsw008.p008.f01.vll2.tfbnw.net  fboss4004     fboss2075             1        0  
 ```
 
 ## Debugging Open/R with `breeze`
+
 ---
 
 `breeze` can be daunting as it has so many sub-commands. This section attempts
@@ -362,6 +365,7 @@ By going through all these steps we have checked:
 - Current FIB entries
 
 ## Module Specific `breeze` Examples
+
 ---
 
 ### KvStore Commands

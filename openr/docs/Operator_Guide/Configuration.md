@@ -15,6 +15,7 @@ Checkout
 for more detail about these services.
 
 ## Quick Start
+
 ---
 
 You can run the openr binary directly with some command line parameters and
@@ -67,6 +68,7 @@ WantedBy=multi-user.target
 ```
 
 ## Thrift-based JSON Configuration File
+
 ---
 
 The configuration file is expected to be in JSON format of the Open/R
@@ -77,6 +79,7 @@ configuration options before. Please check it out for configuration
 specification.
 
 ## Command Line Configuration Options
+
 ---
 
 ### MIN_LOG_LEVEL

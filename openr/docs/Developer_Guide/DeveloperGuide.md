@@ -5,6 +5,7 @@ OpenR team at Facebook, are happy to help you get started. Here are some basic
 steps to get started.
 
 ### Developer/User Community
+
 ---
 
 Use [OpenR - Facebook Group](https://www.facebook.com/groups/openr/) for
@@ -13,6 +14,7 @@ discussions on related topics with the rest of the community members. You can
 expect relatively quick (few hours) reply from the OpenR core team at Facebook.
 
 ### Procedure
+
 ---
 
 Open up an `issue` on GitHub describing in detail the feature or bug-fix you
@@ -25,12 +27,14 @@ get your code reviewed, iterate if necessary, and, once finalized, we will merge
 your pull request.
 
 ### Code References
+
 ---
 
 The code is very well organized into different modules under the `openr/`
 directory. All of the python code lives under `openr/py`
 
 ### Developers Expectation
+
 ---
 
 #### Code Quality
