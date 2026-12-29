@@ -209,7 +209,7 @@ checkUntilTimeout(
 /*
  * Util function to validate if the given node has received all events
  */
-folly::coro::Task<void> co_validateNodeKey(
+folly::coro::movable_task<void> co_validateNodeKey(
     const folly::F14FastMap<std::string, ::openr::thrift::Value>& events,
     ::openr::KvStoreWrapper<
         apache::thrift::Client<::openr::thrift::KvStoreService>>* node,
@@ -218,7 +218,7 @@ folly::coro::Task<void> co_validateNodeKey(
 /*
  * Util function to validate if all nodes have received all events
  */
-folly::coro::Task<void> co_waitForConvergence(
+folly::coro::movable_task<void> co_waitForConvergence(
     const folly::F14FastMap<std::string, ::openr::thrift::Value>& events,
     const std::vector<std::unique_ptr<::openr::KvStoreWrapper<
         apache::thrift::Client<::openr::thrift::KvStoreService>>>>& stores);

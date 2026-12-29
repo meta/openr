@@ -136,7 +136,8 @@ class PrefixManager final : public OpenrEventBase {
    * Retrieve the static unicast routes currently published to Decision, i.e.
    * the net effect of every update pushed to staticRouteUpdatesQueue.
    */
-  folly::coro::Task<folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
+  folly::coro::movable_task<
+      folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
   co_getPublishedStaticRoutes();
 
   /**
@@ -210,7 +211,8 @@ class PrefixManager final : public OpenrEventBase {
       apache::thrift::optional_field_ref<thrift::PrefixType&> typeFilter);
 
  private:
-  folly::coro::Task<folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
+  folly::coro::movable_task<
+      folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
   co_getPublishedStaticRoutesImpl();
 
   // initialize counters

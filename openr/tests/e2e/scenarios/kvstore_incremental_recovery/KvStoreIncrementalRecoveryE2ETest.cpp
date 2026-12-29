@@ -74,7 +74,7 @@ class RecordingPeer final : public FakeKvStoreHandler {
   explicit RecordingPeer(const char* name)
       : FakeKvStoreHandler(name, thrift::KeyVals{}, kArea) {}
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {
@@ -105,7 +105,7 @@ class RecordingPeer final : public FakeKvStoreHandler {
     std::vector<std::string> requestedKeys;
   };
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override {

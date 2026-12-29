@@ -45,7 +45,7 @@ expectLoadShed(const AppError& error, std::string_view observer) {
       << observer << ": " << error.what();
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkSharedLimit(OpenrE2eLab& lab, folly::EventBase& eb) {
   auto healthyClient = connect(eb, lab.controlPort());
   auto holders = connect(eb, lab.controlPort());

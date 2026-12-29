@@ -184,7 +184,7 @@ makeSequencedPublication(int64_t seq) {
  * then, with `awaitClose`, waits for the queue to close. The handle is gone
  * before the result is ready.
  */
-folly::coro::Task<std::vector<int64_t>>
+folly::coro::movable_task<std::vector<int64_t>>
 consume(
     KvStoreStreamHandle handle,
     size_t numKeys,
@@ -341,7 +341,7 @@ CO_TEST(KvStoreStreamRegistryTest, PopWaitsForFanOut) {
   auto handle = add(*registry, 1, allKeysFilter());
 
   auto [pub, _] = co_await folly::coro::collectAll(
-      handle.queue().pop(), [&]() -> folly::coro::Task<void> {
+      handle.queue().pop(), [&]() -> folly::coro::movable_task<void> {
         registry->fanOut(makePublication({"key1"}), kTestLimits);
         co_return;
       }());
@@ -394,7 +394,7 @@ CO_TEST(KvStoreStreamRegistryTest, CloseAllWakesWaitingPop) {
 
   auto result = co_await folly::coro::co_awaitTry(
       folly::coro::collectAll(
-          handle.queue().pop(), [&]() -> folly::coro::Task<void> {
+          handle.queue().pop(), [&]() -> folly::coro::movable_task<void> {
             registry->closeAll(terminated());
             co_return;
           }()));
@@ -412,7 +412,7 @@ CO_TEST(KvStoreStreamRegistryTest, CancellationEndsWaitingPop) {
       folly::coro::collectAll(
           folly::coro::co_withCancellation(
               cancel.getToken(), handle.queue().pop()),
-          [&]() -> folly::coro::Task<void> {
+          [&]() -> folly::coro::movable_task<void> {
             cancel.requestCancellation();
             co_return;
           }()));
@@ -1073,7 +1073,7 @@ CO_TEST(KvStoreStreamRegistryTest, SharedMessageChargesBudgetOnce) {
  * `start` + limits.slowClientDuration: the check at `start` sees the backlog;
  * the client pulls one message; the next check sees the pull.
  */
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 makeSlow(
     KvStoreStreamRegistry& registry,
     KvStoreStreamHandle& handle,
@@ -1674,7 +1674,7 @@ CO_TEST(KvStoreStreamRegistryTest, PopDrainsSurplusTokens) {
   folly::CancellationSource cancel;
   auto [popped, check] = co_await folly::coro::collectAllTry(
       folly::coro::co_withCancellation(cancel.getToken(), handle.queue().pop()),
-      [&]() -> folly::coro::Task<void> {
+      [&]() -> folly::coro::movable_task<void> {
         // pop() took the surplus and waits.
         EXPECT_EQ(0, handle.queue().availableTokensForTest());
         cancel.requestCancellation();

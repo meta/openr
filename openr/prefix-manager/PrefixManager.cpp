@@ -1089,13 +1089,15 @@ PrefixManager::getAreaAdvertisedRoutes(
   return std::move(sf);
 }
 
-folly::coro::Task<folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
+folly::coro::movable_task<
+    folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
 PrefixManager::co_getPublishedStaticRoutes() {
   co_return co_await co_withExecutor(
       getEvb(), co_getPublishedStaticRoutesImpl());
 }
 
-folly::coro::Task<folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
+folly::coro::movable_task<
+    folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry>>
 PrefixManager::co_getPublishedStaticRoutesImpl() {
   folly::F14FastMap<folly::CIDRNetwork, RibUnicastEntry> routes;
   for (const auto& [prefix, status] : advertiseStatus_) {

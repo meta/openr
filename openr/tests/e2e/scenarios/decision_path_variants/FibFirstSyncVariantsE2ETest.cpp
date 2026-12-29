@@ -213,7 +213,7 @@ expectClear(FirstSyncLab& setup, bool rejectFirst) {
   FAIL() << "FibService did not accept the empty sync";
 }
 
-folly::coro::Task<thrift::RouteDatabaseDelta>
+folly::coro::movable_task<thrift::RouteDatabaseDelta>
 nextDelta(
     folly::coro::AsyncGenerator<thrift::RouteDatabaseDelta&&>& stream,
     const char* target) {
@@ -237,7 +237,7 @@ nextDelta(
   throw std::runtime_error(std::string{"OpenrCtrl stream missed "} + target);
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectShadowDeltas(FirstSyncLab& setup, folly::EventBase& evb) {
   CtrlClient client{connect(evb, setup.lab.controlPort())};
   auto reply =
@@ -270,7 +270,7 @@ expectShadowDeltas(FirstSyncLab& setup, folly::EventBase& evb) {
   EXPECT_TRUE(remove.unicastRoutesToUpdate()->empty());
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 verifyDryRun(Mode mode) {
   FirstSyncLab setup{mode};
   setup.lab.start();

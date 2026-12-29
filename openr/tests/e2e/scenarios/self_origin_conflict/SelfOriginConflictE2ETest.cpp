@@ -82,7 +82,7 @@ class ReceivingPeer final : public FakeKvStoreHandler {
       : FakeKvStoreHandler{
             kReceiver, reciprocalAdjacency(kReceiver, 2), kArea} {}
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {

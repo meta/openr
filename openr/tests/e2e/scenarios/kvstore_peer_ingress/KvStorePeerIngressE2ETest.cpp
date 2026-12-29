@@ -96,7 +96,7 @@ traffic() {
   return request(kA, std::move(keys));
 }
 
-folly::coro::Task<bool>
+folly::coro::movable_task<bool>
 sendUnderPressure(Client& peer, const thrift::KeySetParams& load) {
   auto result =
       co_await folly::coro::co_awaitTry(peer.co_setKvStoreKeyVals(load, kArea));
@@ -112,11 +112,11 @@ sendUnderPressure(Client& peer, const thrift::KeySetParams& load) {
   co_return false;
 }
 
-folly::coro::Task<std::vector<bool>>
+folly::coro::movable_task<std::vector<bool>>
 wave(Client& peer, const thrift::KeySetParams& load) {
   constexpr std::size_t count = 4;
   const auto probe = request(kA, {});
-  std::vector<folly::coro::Task<bool>> requests;
+  std::vector<folly::coro::movable_task<bool>> requests;
   requests.reserve(2 * count);
   for (std::size_t i = 0; i < count; ++i) {
     requests.push_back(sendUnderPressure(peer, load));
@@ -164,7 +164,7 @@ expectFibAdd(
   EXPECT_EQ(folly::IPAddress{nextHop}, toIPAddress(address)) << cidr;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkPerPeerLimit(OpenrE2eLab& lab, folly::EventBase& eb, std::uint16_t port) {
   auto a = connect(eb, port);
   auto b = connect(eb, port);

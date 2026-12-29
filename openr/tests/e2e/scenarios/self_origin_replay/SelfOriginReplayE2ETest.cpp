@@ -99,7 +99,7 @@ struct ObservedReplay {
  * notifications reach this public stream.
  */
 template <typename Generator>
-folly::coro::Task<ObservedReplay>
+folly::coro::movable_task<ObservedReplay>
 observeReplay(
     Generator stream,
     const std::string& targetKey,

@@ -26,7 +26,7 @@ RQueue<ValueType>::get() {
 
 #if FOLLY_HAS_COROUTINES
 template <typename ValueType>
-folly::coro::Task<folly::Expected<ValueType, QueueError>>
+folly::coro::movable_task<folly::Expected<ValueType, QueueError>>
 RQueue<ValueType>::getCoro() {
   auto val = co_await queue_->getCoro();
   co_return val;
@@ -199,7 +199,7 @@ RWQueue<ValueType>::get() {
 
 #if FOLLY_HAS_COROUTINES
 template <typename ValueType>
-folly::coro::Task<folly::Expected<ValueType, QueueError>>
+folly::coro::movable_task<folly::Expected<ValueType, QueueError>>
 RWQueue<ValueType>::getCoro() {
   PendingRead pendingRead;
 

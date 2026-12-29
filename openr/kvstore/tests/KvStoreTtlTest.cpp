@@ -74,7 +74,7 @@ class KvStoreTestTtlFixture : public ::testing::TestWithParam<bool> {
    * @param kNumIter number of full swing iteration of key generation to do
    * @param kNumKeys how many key/values to create
    */
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   performKvStoreSyncTest(
       const std::vector<folly::F14FastSet<int>>& adjacencyList,
       const std::string& kOriginBase,

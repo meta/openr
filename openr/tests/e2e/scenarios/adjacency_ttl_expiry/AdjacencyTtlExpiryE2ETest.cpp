@@ -165,7 +165,7 @@ expectFibTransition(
   }
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectAdjacencyExpiry(
     folly::EventBase& evb,
     uint16_t controlPort,

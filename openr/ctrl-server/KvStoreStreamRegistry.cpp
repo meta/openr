@@ -168,7 +168,7 @@ KvStoreStreamQueue::enterMergeMode(State& state, size_t mergeExitBytes) {
   return folded;
 }
 
-folly::coro::Task<thrift::Publication>
+folly::coro::movable_task<thrift::Publication>
 KvStoreStreamQueue::pop() {
   while (true) {
     co_await available_.co_wait();

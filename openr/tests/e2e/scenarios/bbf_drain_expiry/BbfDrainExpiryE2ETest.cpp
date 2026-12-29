@@ -85,7 +85,7 @@ class EdgeObserver final : public FakeKvStoreHandler {
  public:
   EdgeObserver() : FakeKvStoreHandler(kEdge, edgeKeys(), kArea) {}
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {
@@ -182,7 +182,7 @@ expectStablePrefix(const thrift::Value& prior, const thrift::Value& current) {
   EXPECT_EQ(prior.value().to_optional(), current.value().to_optional());
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectDrainExpiry(
     folly::EventBase& evb,
     OpenrE2eLab& lab,

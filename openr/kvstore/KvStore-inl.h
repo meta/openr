@@ -479,14 +479,14 @@ KvStore<ClientType>::getKvStoreKeyValsImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<thrift::Publication>
+folly::coro::movable_task<thrift::Publication>
 KvStore<ClientType>::co_getKvStoreKeyValsInternal(
     std::string area, thrift::KeyGetParams keyGetParams) {
   co_return getKvStoreKeyValsImpl(area, keyGetParams, __FUNCTION__);
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 KvStore<ClientType>::co_getKvStoreKeyVals(
     std::string area, thrift::KeyGetParams keyGetParams) {
   XLOGF(DBG3, "Get key requested for AREA: {}", area);
@@ -698,7 +698,7 @@ KvStore<ClientType>::dumpKvStoreHashesImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<thrift::Publication>
+folly::coro::movable_task<thrift::Publication>
 KvStore<ClientType>::co_dumpKvStoreHashesImpl(
     std::string area, thrift::KeyDumpParams keyDumpParams) {
   auto result =
@@ -707,7 +707,7 @@ KvStore<ClientType>::co_dumpKvStoreHashesImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 KvStore<ClientType>::co_dumpKvStoreHashes(
     std::string area, thrift::KeyDumpParams keyDumpParams) {
   auto result = co_await co_withExecutor(
@@ -717,7 +717,7 @@ KvStore<ClientType>::co_dumpKvStoreHashes(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_setKvStoreKeyVals(
     std::string area, thrift::KeySetParams keySetParams) {
   XLOGF(
@@ -741,7 +741,7 @@ KvStore<ClientType>::co_setKvStoreKeyVals(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_persistSelfOriginatedKeyInternal(
     std::string area, thrift::KeySetParams keySetParams) {
   auto& kvStoreDb = getAreaDbOrThrow(area, "co_persistSelfOriginatedKey");
@@ -771,7 +771,7 @@ KvStore<ClientType>::co_persistSelfOriginatedKeyInternal(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_persistSelfOriginatedKey(
     std::string area, thrift::KeySetParams keySetParams) {
   XLOGF(
@@ -796,7 +796,7 @@ KvStore<ClientType>::co_persistSelfOriginatedKey(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_unsetSelfOriginatedKeyInternal(
     std::string area, thrift::KeySetParams keySetParams) {
   auto& kvStoreDb = getAreaDbOrThrow(area, "co_unsetSelfOriginatedKey");
@@ -826,7 +826,7 @@ KvStore<ClientType>::co_unsetSelfOriginatedKeyInternal(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_unsetSelfOriginatedKey(
     std::string area, thrift::KeySetParams keySetParams) {
   XLOGF(
@@ -862,14 +862,14 @@ KvStore<ClientType>::setKvStoreKeyValsImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<thrift::SetKeyValsResult>
+folly::coro::movable_task<thrift::SetKeyValsResult>
 KvStore<ClientType>::co_setKvStoreKeyValsInternal(
     std::string area, thrift::KeySetParams keySetParams) {
   co_return setKvStoreKeyValsImpl(area, std::move(keySetParams), __FUNCTION__);
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
 KvStore<ClientType>::co_setKvStoreKeyValues(
     std::string area, thrift::KeySetParams keySetParams) {
   XLOGF(
@@ -893,7 +893,7 @@ KvStore<ClientType>::co_setKvStoreKeyValues(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_injectThriftFailureInternal(
     std::string area, std::string peerName, bool isTimeout) {
   auto& kvStoreDb = getAreaDbOrThrow(area, "co_injectThriftFailure");
@@ -907,7 +907,7 @@ KvStore<ClientType>::co_injectThriftFailureInternal(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::Unit>
+folly::coro::movable_task<folly::Unit>
 KvStore<ClientType>::co_injectThriftFailure(
     std::string area, std::string peerName, bool isTimeout) {
   co_await co_withExecutor(
@@ -1014,7 +1014,7 @@ KvStore<ClientType>::semifuture_getKvStorePeerFlaps(
 }
 
 template <class ClientType>
-folly::coro::Task<std::vector<thrift::KvStoreAreaSummary>>
+folly::coro::movable_task<std::vector<thrift::KvStoreAreaSummary>>
 KvStore<ClientType>::co_getKvStoreAreaSummaryImpl(
     std::set<std::string> selectAreas) {
   auto result = getKvStoreAreaSummaryImpl(std::move(selectAreas));
@@ -1022,7 +1022,8 @@ KvStore<ClientType>::co_getKvStoreAreaSummaryImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<std::vector<thrift::KvStoreAreaSummary>>>
+folly::coro::movable_task<
+    std::unique_ptr<std::vector<thrift::KvStoreAreaSummary>>>
 KvStore<ClientType>::co_getKvStoreAreaSummaryInternal(
     std::set<std::string> selectAreas) {
   auto result = co_await co_withExecutor(
@@ -1080,13 +1081,13 @@ KvStore<ClientType>::getKvStorePeersImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<thrift::PeersMap>
+folly::coro::movable_task<thrift::PeersMap>
 KvStore<ClientType>::co_getKvStorePeersInternal(std::string area) {
   co_return getKvStorePeersImpl(area, __FUNCTION__);
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::PeersMap>>
+folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
 KvStore<ClientType>::co_getKvStorePeers(std::string area) {
   auto result = co_await co_withExecutor(
       getEvb(), co_getKvStorePeersInternal(std::move(area)));
@@ -4562,7 +4563,7 @@ KvStoreDb<ClientType>::logKvEvent(
 /* Coroutines */
 #if FOLLY_HAS_COROUTINES
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<std::vector<thrift::Publication>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<thrift::Publication>>>
 KvStore<ClientType>::co_dumpKvStoreKeysImpl(
     thrift::KeyDumpParams keyDumpParams, std::set<std::string> selectAreas) {
   auto result = dumpKvStoreKeysImpl(std::move(keyDumpParams), selectAreas);
@@ -4570,7 +4571,7 @@ KvStore<ClientType>::co_dumpKvStoreKeysImpl(
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<std::vector<thrift::Publication>>>
+folly::coro::movable_task<std::unique_ptr<std::vector<thrift::Publication>>>
 KvStore<ClientType>::co_dumpKvStoreKeys(
     thrift::KeyDumpParams keyDumpParams, std::set<std::string> selectAreas) {
   auto result = co_await co_withExecutor(

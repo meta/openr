@@ -108,7 +108,7 @@ class KvStoreStreamQueue {
    * is not shared, and copies a shared one. Throws the close reason after
    * close(), and folly::OperationCancelled when the stream is cancelled.
    */
-  folly::coro::Task<thrift::Publication> pop();
+  folly::coro::movable_task<thrift::Publication> pop();
 
   // Drops the queued messages. pop() throws `reason` from now on.
   void close(folly::exception_wrapper reason);

@@ -168,7 +168,7 @@ class Decision : public OpenrEventBase {
    * Retrieve the static unicast routes received from PrefixManager, before
    * they are merged with computed routes into the RIB.
    */
-  folly::coro::Task<StaticUnicastRoutes> co_getStaticUnicastRoutes();
+  folly::coro::movable_task<StaticUnicastRoutes> co_getStaticUnicastRoutes();
 
   /*
    * Retrieve AdjacencyDatabase for all nodes in all areas.
@@ -191,7 +191,7 @@ class Decision : public OpenrEventBase {
    * one-sided adjacencies, instead of the computed projection.
    * Empty selectAreas selects all areas; unknown areas have no entry.
    */
-  folly::coro::Task<std::unique_ptr<
+  folly::coro::movable_task<std::unique_ptr<
       std::map<std::string, std::vector<thrift::AdjacencyDatabase>>>>
   co_getDecisionAreaAdjacenciesComputed(
       thrift::AdjacenciesFilter filter, bool bidir);
@@ -232,9 +232,10 @@ class Decision : public OpenrEventBase {
  private:
   friend class DecisionTestFixture;
 
-  folly::coro::Task<StaticUnicastRoutes> co_getStaticUnicastRoutesImpl();
+  folly::coro::movable_task<StaticUnicastRoutes>
+  co_getStaticUnicastRoutesImpl();
 
-  folly::coro::Task<std::unique_ptr<
+  folly::coro::movable_task<std::unique_ptr<
       std::map<std::string, std::vector<thrift::AdjacencyDatabase>>>>
   co_getDecisionAreaAdjacenciesComputedImpl(
       thrift::AdjacenciesFilter filter, bool bidir);

@@ -32,7 +32,7 @@ constexpr char kProbe[] = "2001:db8:20::/64";
 constexpr char kMarker[] = "2001:db8:30::/64";
 constexpr char kAfterResubscribe[] = "2001:db8:40::/64";
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkOverflow(OpenrE2eLab& lab, folly::EventBase& eb) {
   auto healthyClient = connect(eb, lab.controlPort());
   auto stalledClient = connect(eb, lab.controlPort());

@@ -79,14 +79,14 @@ filter(std::string regex) {
   return params;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 publish(Client& client, thrift::KeyVals values) {
   thrift::KeySetParams params;
   params.keyVals() = std::move(values);
   co_await client.co_setKvStoreKeyVals(params, kArea);
 }
 
-folly::coro::Task<Ids>
+folly::coro::movable_task<Ids>
 subscriberIds(Client& observer) {
   auto subscribers = co_await observer.co_getSubscriberInfo(
       static_cast<std::int64_t>(thrift::StreamSubscriberType::KVSTORE));
@@ -97,7 +97,7 @@ subscriberIds(Client& observer) {
   co_return ids;
 }
 
-folly::coro::Task<Ids>
+folly::coro::movable_task<Ids>
 awaitRemoval(Client& observer, std::int64_t id) {
   const auto deadline = std::chrono::steady_clock::now() + kRpcTimeout;
   do {
@@ -114,7 +114,7 @@ class StreamObserver {
  public:
   explicit StreamObserver(std::string name) : name{std::move(name)} {}
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   open(
       Client& client,
       std::string regex,
@@ -137,7 +137,7 @@ class StreamObserver {
     reader_.emplace(std::move(reply.stream).toAsyncGenerator());
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   expectNext(const std::string& key, const thrift::Value& value) {
     auto next = co_await folly::coro::timeout(reader_->next(), kRpcTimeout);
     CO_ASSERT_TRUE(next.has_value()) << name;
@@ -146,7 +146,7 @@ class StreamObserver {
     EXPECT_TRUE(next->expiredKeys()->empty()) << name;
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   expectQueueLimit() {
     auto next = co_await folly::coro::co_awaitTry(
         folly::coro::timeout(reader_->next(), kRpcTimeout));
@@ -169,7 +169,7 @@ class StreamObserver {
   std::optional<Generator> reader_;
 };
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectRejected(Client& client, std::string_view reason) {
   apache::thrift::RpcOptions options;
   options.setChunkBufferSize(0);
@@ -187,7 +187,7 @@ expectRejected(Client& client, std::string_view reason) {
   EXPECT_EQ(kDut, co_await client.co_getMyNodeName()) << "contender connection";
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkSnapshotGate(folly::EventBase& eb, std::uint16_t port) {
   auto rpc = connect(eb, port);
   auto controlClient = connect(eb, port);
@@ -227,7 +227,7 @@ checkSnapshotGate(folly::EventBase& eb, std::uint16_t port) {
   co_await control.expectNext(kState, live);
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkSubscriberCap(folly::EventBase& eb, std::uint16_t port) {
   auto rpc = connect(eb, port);
   auto controlClient = connect(eb, port);
@@ -281,7 +281,7 @@ checkSubscriberCap(folly::EventBase& eb, std::uint16_t port) {
   co_await control.expectNext(kState, live);
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkQueueRollover(folly::EventBase& eb, std::uint16_t port) {
   auto rpc = connect(eb, port);
   auto controlClient = connect(eb, port);
@@ -327,9 +327,10 @@ checkQueueRollover(folly::EventBase& eb, std::uint16_t port) {
   co_await control.expectNext(kState, live);
 }
 
-using Scenario = folly::coro::Task<void> (*)(folly::EventBase&, std::uint16_t);
+using Scenario =
+    folly::coro::movable_task<void> (*)(folly::EventBase&, std::uint16_t);
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 run(Scenario scenario) {
   OpenrE2eLab lab{makeTopology()};
   lab.start();

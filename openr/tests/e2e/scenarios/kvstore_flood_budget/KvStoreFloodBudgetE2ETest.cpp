@@ -69,7 +69,7 @@ class RecordingPeer final : public FakeKvStoreHandler {
       : FakeKvStoreHandler(name, thrift::KeyVals{}, kArea),
         holdFirstReply_{holdFirstReply} {}
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {

@@ -141,7 +141,7 @@ KvStoreWrapper<ClientType>::setKey(
 }
 
 template <class ClientType>
-folly::coro::Task<bool>
+folly::coro::movable_task<bool>
 KvStoreWrapper<ClientType>::setKeys(
     AreaId const& area,
     const std::vector<std::pair<std::string, thrift::Value>>& keyVals,
@@ -276,7 +276,8 @@ KvStoreWrapper<ClientType>::dumpAll(
 }
 
 template <class ClientType>
-folly::coro::Task<folly::F14FastMap<std::string /* key */, thrift::Value>>
+folly::coro::movable_task<
+    folly::F14FastMap<std::string /* key */, thrift::Value>>
 KvStoreWrapper<ClientType>::dumpHashes(AreaId area, std::string prefix) {
   // Prepare KeyDumpParams
   thrift::KeyDumpParams params;
@@ -483,7 +484,7 @@ KvStoreWrapper<ClientType>::getPeers(AreaId const& area) {
 }
 
 template <class ClientType>
-folly::coro::Task<std::vector<thrift::KvStoreAreaSummary>>
+folly::coro::movable_task<std::vector<thrift::KvStoreAreaSummary>>
 KvStoreWrapper<ClientType>::getSummary(std::set<std::string> selectAreas) {
   auto summary = co_await kvStore_->co_getKvStoreAreaSummaryInternal(
       std::move(selectAreas));

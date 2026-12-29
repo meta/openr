@@ -101,12 +101,12 @@ class FibSubscriber {
     });
   }
 
-  folly::coro::Task<std::vector<thrift::IpPrefix>>
+  folly::coro::movable_task<std::vector<thrift::IpPrefix>>
   subscribe(bool detail) {
     co_return co_await co_withExecutor(thread_.getEventBase(), open(detail));
   }
 
-  folly::coro::Task<SeenChanges>
+  folly::coro::movable_task<SeenChanges>
   readThroughMarker() {
     if (normal_) {
       co_return co_await co_withExecutor(
@@ -117,7 +117,7 @@ class FibSubscriber {
   }
 
  private:
-  folly::coro::Task<std::vector<thrift::IpPrefix>>
+  folly::coro::movable_task<std::vector<thrift::IpPrefix>>
   open(bool detail) {
     auto socket = folly::AsyncSocket::newSocket(
         thread_.getEventBase(), "::1", port_, 5000);
@@ -153,7 +153,7 @@ class FibSubscriber {
   }
 
   template <typename Stream>
-  static folly::coro::Task<SeenChanges>
+  static folly::coro::movable_task<SeenChanges>
   collect(Stream& stream) {
     const auto deadline = Clock::now() + kTimeout;
     SeenChanges seen;

@@ -430,7 +430,7 @@ TEST(RWQueueTest, CoroTest) {
   auto readerCoro = [&totalReads](
                         size_t readerId,
                         RWQueue<int>& q,
-                        size_t count) -> folly::coro::Task<void> {
+                        size_t count) -> folly::coro::movable_task<void> {
     int numReads = 0;
     while (true) {
       try {
@@ -460,7 +460,7 @@ TEST(RWQueueTest, CoroTest) {
   auto writerCoro = [&totalWrites](
                         size_t writerId,
                         RWQueue<int>& q,
-                        size_t count) -> folly::coro::Task<void> {
+                        size_t count) -> folly::coro::movable_task<void> {
     for (size_t i = 0; i < count; ++i) {
       q.push(static_cast<int>(i));
       ++totalWrites;
@@ -499,7 +499,8 @@ TEST(RQueueTest, ReadTest) {
   EXPECT_EQ(2, rq.get().value());
 
 #if FOLLY_HAS_COROUTINES
-  auto coroRead = [](RQueue<int>& rq, int expected) -> folly::coro::Task<void> {
+  auto coroRead = [](RQueue<int>& rq,
+                     int expected) -> folly::coro::movable_task<void> {
     LOG(INFO) << "Performing coro read";
     auto item = co_await rq.getCoro();
     EXPECT_EQ(expected, item.value());

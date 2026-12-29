@@ -97,7 +97,7 @@ class IngressUpdates {
   }
 
  private:
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   subscribe(uint16_t port) {
     client_ =
         std::make_unique<CtrlClient>(connect(*thread_.getEventBase(), port));
@@ -105,7 +105,7 @@ class IngressUpdates {
     stream_.emplace(std::move(reply.stream).toAsyncGenerator());
   }
 
-  folly::coro::Task<std::vector<thrift::Publication>>
+  folly::coro::movable_task<std::vector<thrift::Publication>>
   read(const std::string& marker) {
     std::vector<thrift::Publication> events;
     while (auto pub = co_await stream_->next()) {

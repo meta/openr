@@ -128,7 +128,7 @@ class AdjacencyObserver final {
   }
 
  private:
-  folly::coro::Task<thrift::AdjacencyDatabase>
+  folly::coro::movable_task<thrift::AdjacencyDatabase>
   open(uint16_t port) {
     client_ =
         std::make_unique<StreamClient>(connect(*thread_.getEventBase(), port));
@@ -147,7 +147,7 @@ class AdjacencyObserver final {
     throw std::runtime_error("KvStore snapshot did not contain adj:dut");
   }
 
-  folly::coro::Task<thrift::AdjacencyDatabase>
+  folly::coro::movable_task<thrift::AdjacencyDatabase>
   readNext() {
     while (auto next = co_await stream_->next()) {
       if (auto db = readPublication(*next)) {

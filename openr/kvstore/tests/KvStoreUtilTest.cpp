@@ -34,7 +34,7 @@ class TestKvStoreClient {
   explicit TestKvStoreClient(folly::Try<thrift::Publication> result)
       : result_(std::move(result)) {}
 
-  folly::coro::Task<thrift::Publication>
+  folly::coro::movable_task<thrift::Publication>
   co_getKvStoreKeyValsFilteredArea(
       const thrift::KeyDumpParams& params, const AreaId&) {
     keysWereSet_ =

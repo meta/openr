@@ -472,7 +472,7 @@ class OpenrIngressKvStoreBackpressureTestFixture : public ::testing::Test {
     return fb303::fbData->getCounter("kvstore.peer_ingress.pause_ms.count");
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   setKey(int64_t version) {
     thrift::KeySetParams params;
     params.keyVals()->emplace(

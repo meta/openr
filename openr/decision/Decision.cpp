@@ -424,12 +424,12 @@ Decision::getDecisionRouteDb(std::string nodeName) {
   return sf;
 }
 
-folly::coro::Task<StaticUnicastRoutes>
+folly::coro::movable_task<StaticUnicastRoutes>
 Decision::co_getStaticUnicastRoutes() {
   co_return co_await co_withExecutor(getEvb(), co_getStaticUnicastRoutesImpl());
 }
 
-folly::coro::Task<StaticUnicastRoutes>
+folly::coro::movable_task<StaticUnicastRoutes>
 Decision::co_getStaticUnicastRoutesImpl() {
   co_return spfSolver_->getStaticUnicastRoutes();
 }
@@ -478,7 +478,7 @@ Decision::getDecisionAreaAdjacenciesFiltered(thrift::AdjacenciesFilter filter) {
   return sf;
 }
 
-folly::coro::Task<std::unique_ptr<
+folly::coro::movable_task<std::unique_ptr<
     std::map<std::string, std::vector<thrift::AdjacencyDatabase>>>>
 Decision::co_getDecisionAreaAdjacenciesComputed(
     thrift::AdjacenciesFilter filter, bool bidir) {
@@ -487,7 +487,7 @@ Decision::co_getDecisionAreaAdjacenciesComputed(
       co_getDecisionAreaAdjacenciesComputedImpl(std::move(filter), bidir));
 }
 
-folly::coro::Task<std::unique_ptr<
+folly::coro::movable_task<std::unique_ptr<
     std::map<std::string, std::vector<thrift::AdjacencyDatabase>>>>
 Decision::co_getDecisionAreaAdjacenciesComputedImpl(
     thrift::AdjacenciesFilter filter, bool bidir) {

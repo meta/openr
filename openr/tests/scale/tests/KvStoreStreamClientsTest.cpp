@@ -125,7 +125,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
       : facebook::fb303::BaseService("fake-openr"),
         snapshot_(std::move(snapshot)) {}
 
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       std::vector<thrift::Publication>,
       thrift::Publication>>
   co_subscribeAndGetAreaKvStores(
@@ -166,13 +166,13 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     co_return {std::move(snapshot), std::move(stream)};
   }
 
-  folly::coro::Task<std::unique_ptr<std::string>>
+  folly::coro::movable_task<std::unique_ptr<std::string>>
   co_getMyNodeName() override {
     state_.wlock()->nodeNameProbeAddresses.push_back(peerAddress());
     co_return std::make_unique<std::string>("fake-node");
   }
 
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       thrift::RouteDatabase,
       thrift::RouteDatabaseDelta>>
   co_subscribeAndGetFib() override {
@@ -180,7 +180,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     co_return {state->fibSnapshot, makeFibStream(state->fib)};
   }
 
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       thrift::RouteDatabaseDetail,
       thrift::RouteDatabaseDeltaDetail>>
   co_subscribeAndGetFibDetail() override {
@@ -223,7 +223,7 @@ class FakeOpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
     return state_.rlock()->detail.addresses;
   }
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> /* area */) override {

@@ -242,7 +242,7 @@ class KvStoreWire {
   }
 
  private:
-  static folly::coro::Task<bool>
+  static folly::coro::movable_task<bool>
   observeStartupInputs(folly::EventBase& eb, std::uint16_t ctrlPort) {
     apache::thrift::Client<thrift::OpenrCtrlCpp> ctrl{connect(eb, ctrlPort)};
     std::map<std::string, std::set<std::string>> pending;

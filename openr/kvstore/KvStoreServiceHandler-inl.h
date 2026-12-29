@@ -64,7 +64,7 @@ KvStoreServiceHandler<ClientType>::trackOpenrIngressKvStorePendingMergeBytes(
  */
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 KvStoreServiceHandler<ClientType>::co_getKvStoreKeyValsArea(
     std::unique_ptr<std::vector<std::string>> filterKeys,
     std::unique_ptr<std::string> area) {
@@ -90,7 +90,7 @@ KvStoreServiceHandler<ClientType>::semifuture_getKvStoreKeyValsFilteredArea(
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 KvStoreServiceHandler<ClientType>::co_getKvStoreHashFilteredArea(
     std::unique_ptr<thrift::KeyDumpParams> filter,
     std::unique_ptr<std::string> area) {
@@ -99,7 +99,7 @@ KvStoreServiceHandler<ClientType>::co_getKvStoreHashFilteredArea(
 }
 
 template <class ClientType>
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 KvStoreServiceHandler<ClientType>::co_setKvStoreKeyVals(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -111,7 +111,7 @@ KvStoreServiceHandler<ClientType>::co_setKvStoreKeyVals(
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
 KvStoreServiceHandler<ClientType>::co_setKvStoreKeyValues(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -123,7 +123,7 @@ KvStoreServiceHandler<ClientType>::co_setKvStoreKeyValues(
 }
 
 template <class ClientType>
-folly::coro::Task<std::unique_ptr<thrift::PeersMap>>
+folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
 KvStoreServiceHandler<ClientType>::co_getKvStorePeersArea(
     std::unique_ptr<std::string> area) {
   co_return co_await kvStore_->co_getKvStorePeers(std::move(*area));

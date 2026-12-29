@@ -129,19 +129,19 @@ class FibStream final {
     });
   }
 
-  folly::coro::Task<Routes>
+  folly::coro::movable_task<Routes>
   subscribe(std::uint16_t port) {
     co_return co_await co_withExecutor(thread_.getEventBase(), open(port));
   }
 
-  folly::coro::Task<RouteChange>
+  folly::coro::movable_task<RouteChange>
   nextChange(const char* cidr) {
     co_return co_await co_withExecutor(
         thread_.getEventBase(), readChange(prefixOf(cidr)));
   }
 
  private:
-  folly::coro::Task<Routes>
+  folly::coro::movable_task<Routes>
   open(std::uint16_t port) {
     auto socket = folly::AsyncSocket::newSocket(
         thread_.getEventBase(), "::1", port, kStreamTimeout.count());
@@ -153,7 +153,7 @@ class FibStream final {
     co_return *reply.response.unicastRoutes();
   }
 
-  folly::coro::Task<RouteChange>
+  folly::coro::movable_task<RouteChange>
   readChange(thrift::IpPrefix prefix) {
     const auto deadline = Clock::now() + kStreamTimeout;
     for (auto now = Clock::now(); now < deadline; now = Clock::now()) {
@@ -200,7 +200,7 @@ class FibDeleteDelayE2ETest : public testing::Test {
         lab_.awaitProgrammedRoute(kTarget, {kAlpha.name}, kConvergence));
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   subscribeAndAwaitControl(FibStream& stream) {
     const auto snapshot = co_await stream.subscribe(lab_.controlPort());
     expectNextHop(findRoute(snapshot, prefixOf(kTarget)), kAlpha);
@@ -215,7 +215,7 @@ class FibDeleteDelayE2ETest : public testing::Test {
     lab_.startFibServiceObservation();
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   expectStreamWithdrawal(FibStream& stream) {
     const auto change = co_await stream.nextChange(kTarget);
     EXPECT_TRUE(change.withdrawn) << "OpenrCtrl FIB stream: " << kTarget;

@@ -146,12 +146,12 @@ class FibSubscriber final {
     disconnect();
   }
 
-  folly::coro::Task<Routes>
+  folly::coro::movable_task<Routes>
   subscribe() {
     co_return co_await co_withExecutor(thread_.getEventBase(), open());
   }
 
-  folly::coro::Task<RouteChange>
+  folly::coro::movable_task<RouteChange>
   nextChange(const RouteSpec& route, const RouteSpec* absent = nullptr) {
     co_return co_await co_withExecutor(
         thread_.getEventBase(), readChange(prefixOf(route), absent));
@@ -170,7 +170,7 @@ class FibSubscriber final {
   const Mode mode;
 
  private:
-  folly::coro::Task<Routes>
+  folly::coro::movable_task<Routes>
   open() {
     auto socket = folly::AsyncSocket::newSocket(
         thread_.getEventBase(), "::1", port_, kStreamTimeout.count());
@@ -188,7 +188,7 @@ class FibSubscriber final {
     co_return observed(*reply.response.unicastRoutes());
   }
 
-  folly::coro::Task<RouteChange>
+  folly::coro::movable_task<RouteChange>
   readChange(thrift::IpPrefix prefix, const RouteSpec* absent) {
     const auto deadline = Clock::now() + kStreamTimeout;
     for (auto now = Clock::now(); now < deadline; now = Clock::now()) {
@@ -279,7 +279,7 @@ expectDelete(const FibSubscriber& subscriber, const RouteChange& change) {
   EXPECT_TRUE(change.deleted) << subscriber.name;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectLiveChanges(bool limits) {
   OpenrE2eLab lab{makeTopology(limits)};
   lab.start();

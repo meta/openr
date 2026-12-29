@@ -112,7 +112,8 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   int64_t getCounter(std::unique_ptr<std::string> key) override;
 
   // Openr Node Name
-  folly::coro::Task<std::unique_ptr<std::string>> co_getMyNodeName() override;
+  folly::coro::movable_task<std::unique_ptr<std::string>> co_getMyNodeName()
+      override;
 
   /*
    *
@@ -277,7 +278,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   semifuture_getDecisionAreaAdjacenciesFiltered(
       std::unique_ptr<thrift::AdjacenciesFilter> filter) override;
 
-  folly::coro::Task<std::unique_ptr<
+  folly::coro::movable_task<std::unique_ptr<
       std::map<std::string, std::vector<thrift::AdjacencyDatabase>>>>
   co_getDecisionAreaAdjacenciesComputed(
       std::unique_ptr<thrift::AdjacenciesFilter> filter, bool bidir) override;
@@ -285,10 +286,12 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   folly::SemiFuture<std::unique_ptr<thrift::RouteDatabase>>
   semifuture_getRouteDbComputed(std::unique_ptr<std::string> nodeName) override;
 
-  folly::coro::Task<std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
+  folly::coro::movable_task<
+      std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
   co_getPrefixMgrPublishedStaticRoutes() override;
 
-  folly::coro::Task<std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
+  folly::coro::movable_task<
+      std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
   co_getDecisionStaticRoutes() override;
 
   /*
@@ -332,7 +335,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  - a set of string "keys"; (ATTN: this is NOT regex matching)
    *  - a specific area;
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsArea(
       std::unique_ptr<std::vector<std::string>> filterKeys,
       std::unique_ptr<std::string> area) override;
@@ -340,7 +343,8 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   /**
    * [Backward Compatibility] Same as above, but use local KvStoreDb's area
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>> co_getKvStoreKeyVals(
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
+  co_getKvStoreKeyVals(
       std::unique_ptr<std::vector<std::string>> filterKeys) override;
 
   /**
@@ -353,7 +357,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  - originatorIds; (ATTN: this is NOT regex matching)
    *  - operator to support AND/OR condition matching;
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override;
@@ -361,7 +365,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   /**
    * [Backward Compatibility] Same as above, but use local KvStoreDb's area
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFiltered(
       std::unique_ptr<thrift::KeyDumpParams> filter) override;
 
@@ -372,7 +376,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *
    * ATTN: same as above usage of thrift::KeyDumpParams
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreHashFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override;
@@ -380,7 +384,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
   /**
    * [Backward Compatibility] Same as above, but use local KvStoreDb's area
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreHashFiltered(
       std::unique_ptr<thrift::KeyDumpParams> filter) override;
 
@@ -394,7 +398,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  2. flood the delta update to peers if any;
    * new api with debug info
    */
-  folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+  folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
   co_setKvStoreKeyValues(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
@@ -408,7 +412,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  1. update local kvStoreDb;
    *  2. flood the delta update to peers if any;
    */
-  folly::coro::Task<void> co_setKvStoreKeyVals(
+  folly::coro::movable_task<void> co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
 
@@ -417,7 +421,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  - thrift::KeySetParams;
    *  - a specifc area;
    */
-  folly::coro::Task<void> co_persistSelfOriginatedKey(
+  folly::coro::movable_task<void> co_persistSelfOriginatedKey(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
 
@@ -426,21 +430,21 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  - thrift::KeySetParams;
    *  - a specifc area;
    */
-  folly::coro::Task<void> co_unsetSelfOriginatedKey(
+  folly::coro::movable_task<void> co_unsetSelfOriginatedKey(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
 
   /**
    * API to dump existing peers in a specified area.
    */
-  folly::coro::Task<std::unique_ptr<thrift::PeersMap>> co_getKvStorePeersArea(
-      std::unique_ptr<std::string> area) override;
+  folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
+  co_getKvStorePeersArea(std::unique_ptr<std::string> area) override;
 
   /**
    * [Backward Compatibility] Same as above, but use local KvStoreDb's area
    */
-  folly::coro::Task<std::unique_ptr<thrift::PeersMap>> co_getKvStorePeers()
-      override;
+  folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
+  co_getKvStorePeers() override;
 
   /**
    * API to return structured thrift::KvStoreAreaSummary to include:
@@ -451,7 +455,8 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    *  - counters in each area;
    *  - etc;
    */
-  folly::coro::Task<std::unique_ptr<::std::vector<thrift::KvStoreAreaSummary>>>
+  folly::coro::movable_task<
+      std::unique_ptr<::std::vector<thrift::KvStoreAreaSummary>>>
   co_getKvStoreAreaSummary(
       std::unique_ptr<std::set<std::string>> selectAreas) override;
 
@@ -475,7 +480,7 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    * the subscriber in stream logs (describeRequestClient()); the Thrift
    * entry points pass their request's.
    */
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       std::vector<thrift::Publication>,
       thrift::Publication>>
   co_subscribeAndDumpKvStore(
@@ -483,18 +488,18 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
       std::set<std::string> selectAreas,
       std::string client = "unknown client");
 
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       thrift::Publication,
       thrift::Publication>>
   co_subscribeAndGetKvStore() override;
 
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       thrift::Publication,
       thrift::Publication>>
   co_subscribeAndGetKvStoreFiltered(
       std::unique_ptr<thrift::KeyDumpParams> filter) override;
 
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       std::vector<thrift::Publication>,
       thrift::Publication>>
   co_subscribeAndGetAreaKvStores(
@@ -726,28 +731,28 @@ class OpenrCtrlHandler final : public thrift::OpenrCtrlCppSvIf,
    */
   std::unique_ptr<std::string> getSingleAreaOrThrow();
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsImpl(
       std::vector<std::string> filterKeys,
       std::string area,
       std::string_view caller);
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreHashFilteredImpl(
       thrift::KeyDumpParams filter, std::string area, std::string_view caller);
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredImpl(
       thrift::KeyDumpParams filter, std::string area, std::string_view caller);
 
-  folly::coro::Task<std::unique_ptr<thrift::PeersMap>> co_getKvStorePeersImpl(
-      std::string area);
+  folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
+  co_getKvStorePeersImpl(std::string area);
 
   /*
    * Subscribes in the node's only area and returns one snapshot Publication.
    * Throws OpenrError when the node has more than one area.
    */
-  folly::coro::Task<apache::thrift::ResponseAndServerStream<
+  folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
       thrift::Publication,
       thrift::Publication>>
   co_subscribeAndDumpKvStoreHelper(

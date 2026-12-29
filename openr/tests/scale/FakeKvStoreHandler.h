@@ -74,7 +74,7 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
    *   - tobeUpdatedKeys: keys DUT has that we want (DUT will send via
    * setKvStoreKeyVals)
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override;
@@ -85,7 +85,7 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
    * In a real KvStore, we'd merge these into our local store.
    * For fake neighbors, we just accept and log.
    */
-  folly::coro::Task<void> co_setKvStoreKeyVals(
+  folly::coro::movable_task<void> co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
 
@@ -180,7 +180,7 @@ class FakeKvStoreHandler : public thrift::KvStoreServiceSvIf {
 
   std::shared_ptr<folly::SharedPromise<folly::Unit>> recordRequest(
       thrift::FakePeerKvStoreOperation operation, const thrift::KeyVals& keys);
-  folly::coro::Task<void> waitForReply(
+  folly::coro::movable_task<void> waitForReply(
       thrift::FakePeerKvStoreOperation operation,
       std::shared_ptr<folly::SharedPromise<folly::Unit>> held);
   std::map<thrift::FakePeerKvStoreOperation, ReplyRule> replyRules_;

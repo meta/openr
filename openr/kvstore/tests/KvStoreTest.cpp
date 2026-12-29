@@ -5717,7 +5717,8 @@ CO_TEST_F(KvStoreTestFixture, DumpKvStoreHashesFabricScope) {
 
   // Helper to call co_dumpKvStoreHashes and return the key-value map
   const auto dumpHashesWithSender = [&](const std::string& senderId)
-      -> folly::coro::Task<folly::F14FastMap<std::string, thrift::Value>> {
+      -> folly::coro::movable_task<
+          folly::F14FastMap<std::string, thrift::Value>> {
     thrift::KeyDumpParams params;
     if (!senderId.empty()) {
       params.senderId() = senderId;

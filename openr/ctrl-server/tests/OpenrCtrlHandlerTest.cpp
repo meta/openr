@@ -245,7 +245,7 @@ class OpenrCtrlFixture : public ::testing::Test {
    * A key update published after subscriber registration and before the
    * KvStore dump arrives on the stream. The snapshot does not carry it.
    */
-  folly::coro::Task<void> checkUpdateBeforeDumpReachesStream();
+  folly::coro::movable_task<void> checkUpdateBeforeDumpReachesStream();
 
   // KvStore stream subscribers on either path, whatever the knob.
   size_t
@@ -384,7 +384,8 @@ CO_TEST_F(
   auto normalGen = std::move(normal.stream).toAsyncGenerator();
   auto detailGen = std::move(detail.stream).toAsyncGenerator();
 
-  auto withStalledHandler = [&](auto produce) -> folly::coro::Task<void> {
+  auto withStalledHandler =
+      [&](auto produce) -> folly::coro::movable_task<void> {
     folly::Baton<> stalled, resume, finished;
     ctrlEvb_.getEvb()->runInEventBaseThread([&]() {
       stalled.post();
@@ -398,7 +399,7 @@ CO_TEST_F(
     };
     co_await produce();
   };
-  co_await withStalledHandler([&]() -> folly::coro::Task<void> {
+  co_await withStalledHandler([&]() -> folly::coro::movable_task<void> {
     for (int32_t label : {40, 41, 42}) {
       DecisionRouteUpdate update;
       update.mplsRoutesToDelete.insert(label);
@@ -417,7 +418,7 @@ CO_TEST_F(
     EXPECT_EQ(
         std::vector<int32_t>{label}, *detailedDelta->mplsRoutesToDelete());
   }
-  co_await withStalledHandler([&]() -> folly::coro::Task<void> {
+  co_await withStalledHandler([&]() -> folly::coro::movable_task<void> {
     for (size_t i = 0; i < Constants::kFibStreamQueueMaxMessages + 2; ++i) {
       DecisionRouteUpdate update;
       update.mplsRoutesToDelete.insert(42);
@@ -2910,7 +2911,7 @@ CO_TEST_P(OpenrCtrlKvStoreStreamFixture, SubscribeAndGetKvStore) {
   }
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 OpenrCtrlFixture::checkUpdateBeforeDumpReachesStream() {
   const std::string key{"race-key"};
   const auto value = createThriftValue(1, "node1", std::string("value1"));

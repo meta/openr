@@ -59,7 +59,7 @@ connect(folly::EventBase& eb, std::uint16_t port) {
   return Client{std::move(channel)};
 }
 
-folly::coro::Task<Reader>
+folly::coro::movable_task<Reader>
 subscribe(Client& client, int credit) {
   apache::thrift::RpcOptions opts;
   opts.setChunkBufferSize(credit);
@@ -74,14 +74,14 @@ subscribe(Client& client, int credit) {
   co_return std::move(reply.stream).toAsyncGenerator();
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 publish(Client& source, std::string key, const thrift::Value& value) {
   thrift::KeySetParams params;
   params.keyVals() = {{std::move(key), value}};
   co_await source.co_setKvStoreKeyVals(params, kArea);
 }
 
-folly::coro::Task<thrift::Publication>
+folly::coro::movable_task<thrift::Publication>
 next(Reader& reader, std::string_view observer, Clock::time_point deadline) {
   const auto left =
       std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
@@ -97,7 +97,7 @@ next(Reader& reader, std::string_view observer, Clock::time_point deadline) {
   co_return std::move(*message);
 }
 
-folly::coro::Task<thrift::Value>
+folly::coro::movable_task<thrift::Value>
 expectUpdate(
     Reader& reader, const std::string& key, std::string_view observer) {
   auto message = co_await next(reader, observer, Clock::now() + kDeadline);
@@ -109,7 +109,7 @@ expectUpdate(
   co_return std::move(message.keyVals()->at(key));
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectDrain(
     Reader& stalled,
     std::set<std::string> fillers,
@@ -164,7 +164,7 @@ expectDrain(
       << "separate input publications must share a drain chunk";
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 checkMerge(folly::EventBase& eb, std::uint16_t port) {
   auto source = connect(eb, port);
   auto healthyClient = connect(eb, port);

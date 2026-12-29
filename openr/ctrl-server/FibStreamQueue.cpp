@@ -50,7 +50,7 @@ FibStreamQueue::push(
   return queued;
 }
 
-folly::coro::Task<FibStreamUpdate>
+folly::coro::movable_task<FibStreamUpdate>
 FibStreamQueue::pop() {
   co_await available_.co_wait();
   std::shared_ptr<const FibStreamUpdate> update;

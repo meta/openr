@@ -464,7 +464,7 @@ generateTopo(
   }
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 co_validateNodeKey(
     const folly::F14FastMap<std::string, ::openr::thrift::Value>& events,
     ::openr::KvStoreWrapper<apache::thrift::Client<thrift::KvStoreService>>*
@@ -488,13 +488,13 @@ co_validateNodeKey(
   co_return;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 co_waitForConvergence(
     const folly::F14FastMap<std::string, ::openr::thrift::Value>& events,
     const std::vector<std::unique_ptr<::openr::KvStoreWrapper<
         apache::thrift::Client<thrift::KvStoreService>>>>& stores) {
   co_await folly::coro::collectAllWindowed(
-      [&]() -> folly::coro::Generator<folly::coro::Task<void>&&> {
+      [&]() -> folly::coro::Generator<folly::coro::movable_task<void>&&> {
         for (size_t i = 0; i < stores.size(); i++) {
           co_yield co_validateNodeKey(events, stores.at(i).get());
         }

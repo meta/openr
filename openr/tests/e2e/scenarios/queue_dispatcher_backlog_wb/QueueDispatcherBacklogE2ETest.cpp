@@ -124,12 +124,12 @@ class Subscriber {
     });
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   subscribe() {
     co_await co_withExecutor(thread_.getEventBase(), open());
   }
 
-  folly::coro::Task<std::vector<thrift::Publication>>
+  folly::coro::movable_task<std::vector<thrift::Publication>>
   throughMarker() {
     co_return co_await co_withExecutor(
         thread_.getEventBase(),
@@ -137,7 +137,7 @@ class Subscriber {
   }
 
  private:
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   open() {
     client_.emplace(connect(*thread_.getEventBase(), port_));
     thrift::KeyDumpParams filter;
@@ -148,7 +148,7 @@ class Subscriber {
     stream_.emplace(std::move(reply.stream).toAsyncGenerator());
   }
 
-  folly::coro::Task<std::vector<thrift::Publication>>
+  folly::coro::movable_task<std::vector<thrift::Publication>>
   readThroughMarker() {
     std::vector<thrift::Publication> publications;
     while (auto next = co_await stream_->next()) {

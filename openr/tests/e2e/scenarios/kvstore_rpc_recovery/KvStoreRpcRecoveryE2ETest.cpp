@@ -53,7 +53,7 @@ class ObservedPeer final : public FakeKvStoreHandler {
       : FakeKvStoreHandler(std::move(name), std::move(keys), kArea),
         timeoutPhase_{timeoutPhase} {}
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override {
@@ -74,7 +74,7 @@ class ObservedPeer final : public FakeKvStoreHandler {
     co_return makeFilteredPublication(*filter, *area);
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {

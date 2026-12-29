@@ -102,7 +102,7 @@ class ObservedStore final : public FakeKvStoreHandler {
     bool hashedIsolatedKey;
   };
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override {

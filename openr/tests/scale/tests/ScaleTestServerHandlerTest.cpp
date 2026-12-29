@@ -58,12 +58,12 @@ class AreaRecordingDut final : public thrift::OpenrCtrlSvIf {
  public:
   using Writes = std::vector<std::pair<std::string, thrift::KeyVals>>;
 
-  folly::coro::Task<std::unique_ptr<std::string>>
+  folly::coro::movable_task<std::unique_ptr<std::string>>
   co_getMyNodeName() override {
     co_return std::make_unique<std::string>("dut");
   }
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {
@@ -75,7 +75,7 @@ class AreaRecordingDut final : public thrift::OpenrCtrlSvIf {
     co_return;
   }
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsArea(
       std::unique_ptr<std::vector<std::string>> keys,
       std::unique_ptr<std::string> area) override {
@@ -93,7 +93,7 @@ class AreaRecordingDut final : public thrift::OpenrCtrlSvIf {
     co_return publication;
   }
 
-  folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+  folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
   co_setKvStoreKeyValues(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {

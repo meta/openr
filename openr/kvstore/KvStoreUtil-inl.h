@@ -282,7 +282,7 @@ co_dumpAllWithThriftClientFromMultiple(
     const AreaId& area,
     const std::vector<std::unique_ptr<ClientType>>& clients,
     const KeyPrefixes& keyPrefixes) {
-  std::vector<folly::coro::Task<thrift::Publication>> calls;
+  std::vector<folly::coro::movable_task<thrift::Publication>> calls;
   calls.reserve(clients.size());
   thrift::KeyVals merged;
 

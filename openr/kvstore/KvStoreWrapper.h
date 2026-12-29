@@ -121,7 +121,7 @@ class KvStoreWrapper {
    * APIs to set key-values into the KvStore. Returns true on success else
    * returns false.
    */
-  folly::coro::Task<bool> setKeys(
+  folly::coro::movable_task<bool> setKeys(
       AreaId const& area,
       const std::vector<std::pair<std::string, thrift::Value>>& keyVals,
       std::optional<std::vector<std::string>> nodeIds = std::nullopt);
@@ -149,7 +149,8 @@ class KvStoreWrapper {
    * API to get dump hashes from KvStore.
    * if we pass a prefix, only return keys that match it
    */
-  folly::coro::Task<folly::F14FastMap<std::string /* key */, thrift::Value>>
+  folly::coro::movable_task<
+      folly::F14FastMap<std::string /* key */, thrift::Value>>
   dumpHashes(AreaId area, std::string prefix = "");
 
   /**
@@ -204,7 +205,7 @@ class KvStoreWrapper {
   /**
    * API to get summary of each KvStore area provided as input.
    */
-  folly::coro::Task<std::vector<thrift::KvStoreAreaSummary>> getSummary(
+  folly::coro::movable_task<std::vector<thrift::KvStoreAreaSummary>> getSummary(
       std::set<std::string> selectAreas);
 
   /**

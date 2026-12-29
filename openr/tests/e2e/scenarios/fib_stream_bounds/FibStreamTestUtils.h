@@ -94,7 +94,7 @@ expectNextHop(const thrift::UnicastRoute& route, std::string_view observer) {
 
 /* Match an ordered event on a named external stream within one deadline. */
 template <typename Reader>
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 expectRouteEvent(
     Reader& reader, const char* cidr, bool add, std::string_view observer) {
   const auto target = prefix(cidr);

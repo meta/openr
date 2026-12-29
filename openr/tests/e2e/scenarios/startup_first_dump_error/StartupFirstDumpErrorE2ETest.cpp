@@ -64,7 +64,7 @@ class HeldDumpPeer final : public FakeKvStoreHandler {
   explicit HeldDumpPeer(thrift::KeyVals keys)
       : FakeKvStoreHandler(kB, std::move(keys), kAreaB) {}
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override {

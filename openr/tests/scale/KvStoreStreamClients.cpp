@@ -267,7 +267,7 @@ makeClient(folly::EventBase* evb, const thrift::DutConnection& dut) {
 }
 
 // Returns at the end of `duration` or when `token` is cancelled.
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 sleepFor(std::chrono::milliseconds duration, folly::CancellationToken token) {
   co_await folly::coro::co_withCancellation(
       std::move(token), folly::coro::sleepReturnEarlyOnCancel(duration));
@@ -699,7 +699,7 @@ recordMessage(
  * Returns true once the subscriber may read, false when `cancel` is
  * cancelled first.
  */
-folly::coro::Task<bool>
+folly::coro::movable_task<bool>
 waitWhileStalled(
     StreamSubscriber& sub,
     folly::CancellationToken cancel,
@@ -722,7 +722,7 @@ waitWhileStalled(
   co_return false;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 waitReadDelay(StreamSubscriber& sub, folly::CancellationToken cancel) {
   auto [delayMs, wake] = sub.control.withRLock([](const auto& control) {
     return std::make_pair(control.readDelayMs, control.wake.getToken());
@@ -735,7 +735,7 @@ waitReadDelay(StreamSubscriber& sub, folly::CancellationToken cancel) {
 }
 
 template <typename Subscribe, typename Match>
-folly::coro::Task<StreamEndReason>
+folly::coro::movable_task<StreamEndReason>
 readSubscription(
     StreamSubscriber& sub,
     const Notify& notify,
@@ -783,7 +783,7 @@ readSubscription(
  * One subscription: subscribe RPC, then stream reads until the stream ends,
  * the subscriber is stopped or a reconnect is requested.
  */
-folly::coro::Task<StreamEndReason>
+folly::coro::movable_task<StreamEndReason>
 subscribeOnce(
     StreamSubscriber& sub,
     OpenrCtrlCppClient& client,
@@ -844,7 +844,7 @@ recordSubscribeAttempt(StreamSubscriber& sub, const Notify& notify) {
   });
 }
 
-folly::coro::Task<bool>
+folly::coro::movable_task<bool>
 waitForOverflowRecovery(
     StreamSubscriber& sub,
     folly::CancellationToken stop,
@@ -897,7 +897,7 @@ failOverflowRecovery(
   }
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 runSubscriptions(
     StreamSubscriber& sub,
     const thrift::DutConnection& dut,
@@ -969,7 +969,7 @@ runSubscriptions(
   }
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 runSubscriber(
     StreamSubscriber& sub,
     const thrift::DutConnection& dut,
@@ -1022,7 +1022,7 @@ recordPoll(
   });
 }
 
-folly::coro::Task<thrift::Publication>
+folly::coro::movable_task<thrift::Publication>
 poll(
     StreamPoller& poller,
     const thrift::DutConnection& dut,
@@ -1036,7 +1036,7 @@ poll(
       options, poller.filter, poller.area);
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 runPoller(
     StreamPoller& poller,
     const thrift::DutConnection& dut,
@@ -1109,7 +1109,7 @@ makePoller(int32_t id, const thrift::StreamPollerGroup& group) {
   return poller;
 }
 
-folly::coro::Task<std::map<std::string, int64_t>>
+folly::coro::movable_task<std::map<std::string, int64_t>>
 readDutCounters(
     folly::EventBase* evb, thrift::DutConnection dut, std::string regex) {
   auto client = makeClient(evb, dut);

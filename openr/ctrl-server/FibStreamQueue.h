@@ -59,7 +59,7 @@ class FibStreamQueue {
       std::shared_ptr<const FibStreamUpdate> update,
       size_t bytes,
       const FibStreamLimits& limits);
-  folly::coro::Task<FibStreamUpdate> pop();
+  folly::coro::movable_task<FibStreamUpdate> pop();
   void close(folly::exception_wrapper reason);
   bool isClosed() const;
   CloseConnection takeExpiredCloseConnection(

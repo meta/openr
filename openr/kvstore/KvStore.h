@@ -1044,16 +1044,16 @@ class KvStore final : public OpenrEventBase {
    *  2) dump hashes;
    *  3) dump self-originated keys;
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>> co_getKvStoreKeyVals(
-      std::string area, thrift::KeyGetParams keyGetParams);
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
+  co_getKvStoreKeyVals(std::string area, thrift::KeyGetParams keyGetParams);
 
-  folly::coro::Task<folly::Unit> co_setKvStoreKeyVals(
+  folly::coro::movable_task<folly::Unit> co_setKvStoreKeyVals(
       std::string area, thrift::KeySetParams keySetParams);
 
-  folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+  folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
   co_setKvStoreKeyValues(std::string area, thrift::KeySetParams keySetParams);
 
-  folly::coro::Task<folly::Unit> co_injectThriftFailure(
+  folly::coro::movable_task<folly::Unit> co_injectThriftFailure(
       std::string area, std::string peerName, bool isTimeout = false);
 
   folly::SemiFuture<bool>
@@ -1067,8 +1067,8 @@ class KvStore final : public OpenrEventBase {
   folly::SemiFuture<std::unique_ptr<SelfOriginatedKeyVals>>
   semifuture_dumpKvStoreSelfOriginatedKeys(std::string area);
 
-  folly::coro::Task<std::unique_ptr<thrift::Publication>> co_dumpKvStoreHashes(
-      std::string area, thrift::KeyDumpParams keyDumpParams);
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
+  co_dumpKvStoreHashes(std::string area, thrift::KeyDumpParams keyDumpParams);
 
   /*
    * [Public APIs]
@@ -1077,7 +1077,7 @@ class KvStore final : public OpenrEventBase {
    * This is an authoritative call - if someone else advertises the same key,
    * KvStore will try to win over it by setting key-value with higher version.
    */
-  folly::coro::Task<folly::Unit> co_persistSelfOriginatedKey(
+  folly::coro::movable_task<folly::Unit> co_persistSelfOriginatedKey(
       std::string area, thrift::KeySetParams keySetParams);
 
   /*
@@ -1087,7 +1087,7 @@ class KvStore final : public OpenrEventBase {
    * This call sets a final value (deletion marker) with incremented version
    * and stops ttl-refreshing by clearing from local cache.
    */
-  folly::coro::Task<folly::Unit> co_unsetSelfOriginatedKey(
+  folly::coro::movable_task<folly::Unit> co_unsetSelfOriginatedKey(
       std::string area, thrift::KeySetParams keySetParams);
 
   /*
@@ -1095,8 +1095,8 @@ class KvStore final : public OpenrEventBase {
    *
    * Set of APIs to interact with KvStore peers
    */
-  folly::coro::Task<std::unique_ptr<thrift::PeersMap>> co_getKvStorePeers(
-      std::string area);
+  folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
+  co_getKvStorePeers(std::string area);
 
   folly::SemiFuture<folly::Unit> semifuture_addUpdateKvStorePeers(
       std::string area, thrift::PeersMap peersToAdd);
@@ -1110,7 +1110,8 @@ class KvStore final : public OpenrEventBase {
    * Set of APIs to retrieve internal state including:
    * state/counter/reader/etc.
    */
-  folly::coro::Task<std::unique_ptr<std::vector<thrift::KvStoreAreaSummary>>>
+  folly::coro::movable_task<
+      std::unique_ptr<std::vector<thrift::KvStoreAreaSummary>>>
   co_getKvStoreAreaSummaryInternal(std::set<std::string> selectAreas = {});
 
   folly::SemiFuture<std::map<std::string, int64_t>> semifuture_getCounters();
@@ -1136,14 +1137,14 @@ class KvStore final : public OpenrEventBase {
  * Coroutine versions
  */
 #if FOLLY_HAS_COROUTINES
-  folly::coro::Task<std::unique_ptr<std::vector<thrift::Publication>>>
+  folly::coro::movable_task<std::unique_ptr<std::vector<thrift::Publication>>>
   co_dumpKvStoreKeys(
       thrift::KeyDumpParams keyDumpParams,
       std::set<std::string> selectAreas = {});
 
   // [private APIs]
  private:
-  folly::coro::Task<std::unique_ptr<std::vector<thrift::Publication>>>
+  folly::coro::movable_task<std::unique_ptr<std::vector<thrift::Publication>>>
   co_dumpKvStoreKeysImpl(
       thrift::KeyDumpParams keyDumpParams, std::set<std::string> selectAreas);
 
@@ -1157,7 +1158,7 @@ class KvStore final : public OpenrEventBase {
       thrift::KeyGetParams const& keyGetParams,
       std::string const& caller);
 
-  folly::coro::Task<thrift::Publication> co_getKvStoreKeyValsInternal(
+  folly::coro::movable_task<thrift::Publication> co_getKvStoreKeyValsInternal(
       std::string area, thrift::KeyGetParams keyGetParams);
 
   thrift::SetKeyValsResult setKvStoreKeyValsImpl(
@@ -1165,28 +1166,29 @@ class KvStore final : public OpenrEventBase {
       thrift::KeySetParams keySetParams,
       std::string const& caller);
 
-  folly::coro::Task<thrift::SetKeyValsResult> co_setKvStoreKeyValsInternal(
+  folly::coro::movable_task<thrift::SetKeyValsResult>
+  co_setKvStoreKeyValsInternal(
       std::string area, thrift::KeySetParams keySetParams);
 
   thrift::PeersMap getKvStorePeersImpl(
       std::string const& area, std::string const& caller);
 
-  folly::coro::Task<thrift::PeersMap> co_getKvStorePeersInternal(
+  folly::coro::movable_task<thrift::PeersMap> co_getKvStorePeersInternal(
       std::string area);
 
-  folly::coro::Task<thrift::Publication> co_dumpKvStoreHashesImpl(
+  folly::coro::movable_task<thrift::Publication> co_dumpKvStoreHashesImpl(
       std::string area, thrift::KeyDumpParams keyDumpParams);
 
-  folly::coro::Task<std::vector<thrift::KvStoreAreaSummary>>
+  folly::coro::movable_task<std::vector<thrift::KvStoreAreaSummary>>
   co_getKvStoreAreaSummaryImpl(std::set<std::string> selectAreas);
 
-  folly::coro::Task<folly::Unit> co_persistSelfOriginatedKeyInternal(
+  folly::coro::movable_task<folly::Unit> co_persistSelfOriginatedKeyInternal(
       std::string area, thrift::KeySetParams keySetParams);
 
-  folly::coro::Task<folly::Unit> co_unsetSelfOriginatedKeyInternal(
+  folly::coro::movable_task<folly::Unit> co_unsetSelfOriginatedKeyInternal(
       std::string area, thrift::KeySetParams keySetParams);
 
-  folly::coro::Task<folly::Unit> co_injectThriftFailureInternal(
+  folly::coro::movable_task<folly::Unit> co_injectThriftFailureInternal(
       std::string area, std::string peerName, bool isTimeout);
 
   // Define an empty string to keep the linter happy.

@@ -102,7 +102,7 @@ class AdjacencyObserver final : public FakeKvStoreHandler {
       : FakeKvStoreHandler(
             kPrimary.name, peerKeys(kPrimary, {kTarget, kControl}), kArea) {}
 
-  folly::coro::Task<void>
+  folly::coro::movable_task<void>
   co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> params,
       std::unique_ptr<std::string> area) override {

@@ -73,7 +73,7 @@ FakeKvStoreHandler::mutableStore() {
   return *ownedStore_;
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 FakeKvStoreHandler::co_getKvStoreKeyValsFilteredArea(
     std::unique_ptr<thrift::KeyDumpParams> filter,
     std::unique_ptr<std::string> area) {
@@ -152,7 +152,7 @@ FakeKvStoreHandler::makeFilteredPublication(
   return pub;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 FakeKvStoreHandler::co_setKvStoreKeyVals(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -308,7 +308,7 @@ FakeKvStoreHandler::recordRequest(
   return held;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 FakeKvStoreHandler::waitForReply(
     thrift::FakePeerKvStoreOperation operation,
     std::shared_ptr<folly::SharedPromise<folly::Unit>> held) {

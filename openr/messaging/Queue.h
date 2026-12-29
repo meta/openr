@@ -151,7 +151,7 @@ class RQueue {
   /**
    * Read methods for co-routines
    */
-  folly::coro::Task<folly::Expected<ValueType, QueueError>> getCoro();
+  folly::coro::movable_task<folly::Expected<ValueType, QueueError>> getCoro();
 #endif
 
   // Utility function to retrieve size of pending data in underlying queue
@@ -241,7 +241,7 @@ class RWQueue {
   /**
    * Read methods for co-routines
    */
-  folly::coro::Task<folly::Expected<ValueType, QueueError>> getCoro();
+  folly::coro::movable_task<folly::Expected<ValueType, QueueError>> getCoro();
 #endif
 
   /**

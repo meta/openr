@@ -539,7 +539,7 @@ OpenrCtrlHandler::getCounter(std::unique_ptr<std::string> key) {
   return BaseService::getCounter(std::move(key));
 }
 
-folly::coro::Task<std::unique_ptr<std::string>>
+folly::coro::movable_task<std::unique_ptr<std::string>>
 OpenrCtrlHandler::co_getMyNodeName() {
   co_return folly::copy_to_unique_ptr(nodeName_);
 }
@@ -848,14 +848,16 @@ OpenrCtrlHandler::semifuture_getRouteDbComputed(
   return decision_->getDecisionRouteDb(*nodeName);
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
+folly::coro::movable_task<
+    std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
 OpenrCtrlHandler::co_getPrefixMgrPublishedStaticRoutes() {
   XCHECK(prefixManager_);
   co_return toUnicastRouteDetails(
       co_await prefixManager_->co_getPublishedStaticRoutes());
 }
 
-folly::coro::Task<std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
+folly::coro::movable_task<
+    std::unique_ptr<std::vector<thrift::UnicastRouteDetail>>>
 OpenrCtrlHandler::co_getDecisionStaticRoutes() {
   XCHECK(decision_);
   co_return toUnicastRouteDetails(
@@ -893,7 +895,7 @@ OpenrCtrlHandler::semifuture_getDecisionAreaAdjacenciesFiltered(
   return decision_->getDecisionAreaAdjacenciesFiltered(std::move(*filter));
 }
 
-folly::coro::Task<std::unique_ptr<
+folly::coro::movable_task<std::unique_ptr<
     std::map<std::string, std::vector<thrift::AdjacencyDatabase>>>>
 OpenrCtrlHandler::co_getDecisionAreaAdjacenciesComputed(
     std::unique_ptr<thrift::AdjacenciesFilter> filter, bool bidir) {
@@ -974,7 +976,7 @@ OpenrCtrlHandler::semifuture_resetRecvToAdvertiseMax() {
  * KvStore APIs
  *
  */
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreKeyVals(
     std::unique_ptr<std::vector<std::string>> filterKeys) {
   auto area = getSingleAreaOrThrow();
@@ -982,7 +984,7 @@ OpenrCtrlHandler::co_getKvStoreKeyVals(
       std::move(*filterKeys), std::move(*area), __FUNCTION__);
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreKeyValsArea(
     std::unique_ptr<std::vector<std::string>> filterKeys,
     std::unique_ptr<std::string> area) {
@@ -990,7 +992,7 @@ OpenrCtrlHandler::co_getKvStoreKeyValsArea(
       std::move(*filterKeys), std::move(*area), __FUNCTION__);
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreKeyValsImpl(
     std::vector<std::string> filterKeys,
     std::string area,
@@ -1005,7 +1007,7 @@ OpenrCtrlHandler::co_getKvStoreKeyValsImpl(
       std::move(area), std::move(params));
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreKeyValsFiltered(
     std::unique_ptr<thrift::KeyDumpParams> filter) {
   auto area = getSingleAreaOrThrow();
@@ -1013,7 +1015,7 @@ OpenrCtrlHandler::co_getKvStoreKeyValsFiltered(
       std::move(*filter), std::move(*area), __FUNCTION__);
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreKeyValsFilteredArea(
     std::unique_ptr<thrift::KeyDumpParams> filter,
     std::unique_ptr<std::string> area) {
@@ -1021,7 +1023,7 @@ OpenrCtrlHandler::co_getKvStoreKeyValsFilteredArea(
       std::move(*filter), std::move(*area), __FUNCTION__);
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreKeyValsFilteredImpl(
     thrift::KeyDumpParams filter, std::string area, std::string_view caller) {
   XLOGF(DBG5, "{} for keys: {}; area: {}", caller, toString(filter), area);
@@ -1040,7 +1042,7 @@ OpenrCtrlHandler::co_getKvStoreKeyValsFilteredImpl(
   co_return std::make_unique<thrift::Publication>(std::move(*pubs->begin()));
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreHashFiltered(
     std::unique_ptr<thrift::KeyDumpParams> filter) {
   auto area = getSingleAreaOrThrow();
@@ -1048,7 +1050,7 @@ OpenrCtrlHandler::co_getKvStoreHashFiltered(
       std::move(*filter), std::move(*area), __FUNCTION__);
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreHashFilteredArea(
     std::unique_ptr<thrift::KeyDumpParams> filter,
     std::unique_ptr<std::string> area) {
@@ -1056,7 +1058,7 @@ OpenrCtrlHandler::co_getKvStoreHashFilteredArea(
       std::move(*filter), std::move(*area), __FUNCTION__);
 }
 
-folly::coro::Task<std::unique_ptr<thrift::Publication>>
+folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
 OpenrCtrlHandler::co_getKvStoreHashFilteredImpl(
     thrift::KeyDumpParams filter, std::string area, std::string_view caller) {
   XLOGF(DBG5, "{} for keys: {}; area: {}", caller, toString(filter), area);
@@ -1070,7 +1072,7 @@ OpenrCtrlHandler::co_getKvStoreHashFilteredImpl(
   co_return result;
 }
 
-folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
 OpenrCtrlHandler::co_setKvStoreKeyValues(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -1088,7 +1090,7 @@ OpenrCtrlHandler::co_setKvStoreKeyValues(
   co_return result;
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 OpenrCtrlHandler::co_setKvStoreKeyVals(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -1105,7 +1107,7 @@ OpenrCtrlHandler::co_setKvStoreKeyVals(
       std::move(*area), std::move(*setParams));
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 OpenrCtrlHandler::co_persistSelfOriginatedKey(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -1122,7 +1124,7 @@ OpenrCtrlHandler::co_persistSelfOriginatedKey(
       std::move(*area), std::move(*setParams));
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 OpenrCtrlHandler::co_unsetSelfOriginatedKey(
     std::unique_ptr<thrift::KeySetParams> setParams,
     std::unique_ptr<std::string> area) {
@@ -1224,18 +1226,18 @@ OpenrCtrlHandler::semifuture_longPollKvStoreAdjArea(
   return sf;
 }
 
-folly::coro::Task<std::unique_ptr<thrift::PeersMap>>
+folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
 OpenrCtrlHandler::co_getKvStorePeers() {
   auto area = getSingleAreaOrThrow();
   co_return co_await co_getKvStorePeersImpl(std::move(*area));
 }
 
-folly::coro::Task<std::unique_ptr<thrift::PeersMap>>
+folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
 OpenrCtrlHandler::co_getKvStorePeersArea(std::unique_ptr<std::string> area) {
   co_return co_await co_getKvStorePeersImpl(std::move(*area));
 }
 
-folly::coro::Task<std::unique_ptr<thrift::PeersMap>>
+folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
 OpenrCtrlHandler::co_getKvStorePeersImpl(std::string area) {
   if (!kvStore_) {
     throw thrift::KvStoreError(kKvStoreNotInitializedError);
@@ -1243,7 +1245,8 @@ OpenrCtrlHandler::co_getKvStorePeersImpl(std::string area) {
   co_return co_await kvStore_->co_getKvStorePeers(std::move(area));
 }
 
-folly::coro::Task<std::unique_ptr<::std::vector<thrift::KvStoreAreaSummary>>>
+folly::coro::movable_task<
+    std::unique_ptr<::std::vector<thrift::KvStoreAreaSummary>>>
 OpenrCtrlHandler::co_getKvStoreAreaSummary(
     std::unique_ptr<std::set<std::string>> selectAreas) {
   XCHECK(kvStore_);
@@ -1370,7 +1373,7 @@ OpenrCtrlHandler::subscribeKvStoreFilter(
   return std::move(streamAndPublisher.first);
 }
 
-folly::coro::Task<apache::thrift::ResponseAndServerStream<
+folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
     thrift::Publication,
     thrift::Publication>>
 OpenrCtrlHandler::co_subscribeAndGetKvStore() {
@@ -1380,7 +1383,7 @@ OpenrCtrlHandler::co_subscribeAndGetKvStore() {
       thrift::KeyDumpParams(), std::move(client));
 }
 
-folly::coro::Task<apache::thrift::ResponseAndServerStream<
+folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
     thrift::Publication,
     thrift::Publication>>
 OpenrCtrlHandler::co_subscribeAndGetKvStoreFiltered(
@@ -1391,7 +1394,7 @@ OpenrCtrlHandler::co_subscribeAndGetKvStoreFiltered(
       std::move(*filter), std::move(client));
 }
 
-folly::coro::Task<apache::thrift::ResponseAndServerStream<
+folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
     std::vector<thrift::Publication>,
     thrift::Publication>>
 OpenrCtrlHandler::co_subscribeAndGetAreaKvStores(
@@ -1403,7 +1406,7 @@ OpenrCtrlHandler::co_subscribeAndGetAreaKvStores(
       std::move(*filter), std::move(*selectAreas), std::move(client));
 }
 
-folly::coro::Task<apache::thrift::ResponseAndServerStream<
+folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
     thrift::Publication,
     thrift::Publication>>
 OpenrCtrlHandler::co_subscribeAndDumpKvStoreHelper(
@@ -1419,7 +1422,7 @@ OpenrCtrlHandler::co_subscribeAndDumpKvStoreHelper(
           std::move(pub), std::move(responseAndStream.stream)};
 }
 
-folly::coro::Task<apache::thrift::ResponseAndServerStream<
+folly::coro::movable_task<apache::thrift::ResponseAndServerStream<
     std::vector<thrift::Publication>,
     thrift::Publication>>
 OpenrCtrlHandler::co_subscribeAndDumpKvStore(

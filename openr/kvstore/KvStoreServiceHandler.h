@@ -51,7 +51,7 @@ class KvStoreServiceHandler final : public thrift::KvStoreServiceSvIf,
    *  - a set of string "keys"; (ATTN: this is NOT regex matching)
    *  - a specific area;
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreKeyValsArea(
       std::unique_ptr<std::vector<std::string>> filterKeys,
       std::unique_ptr<std::string> area) override;
@@ -78,7 +78,7 @@ class KvStoreServiceHandler final : public thrift::KvStoreServiceSvIf,
    *
    * ATTN: same as above usage of thrift::KeyDumpParams
    */
-  folly::coro::Task<std::unique_ptr<thrift::Publication>>
+  folly::coro::movable_task<std::unique_ptr<thrift::Publication>>
   co_getKvStoreHashFilteredArea(
       std::unique_ptr<thrift::KeyDumpParams> filter,
       std::unique_ptr<std::string> area) override;
@@ -92,7 +92,7 @@ class KvStoreServiceHandler final : public thrift::KvStoreServiceSvIf,
    *  1. update local kvStoreDb;
    *  2. flood the delta update to peers if any;
    */
-  folly::coro::Task<void> co_setKvStoreKeyVals(
+  folly::coro::movable_task<void> co_setKvStoreKeyVals(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
 
@@ -105,7 +105,7 @@ class KvStoreServiceHandler final : public thrift::KvStoreServiceSvIf,
    *  1. update local kvStoreDb;
    *  2. flood the delta update to peers if any;
    */
-  folly::coro::Task<std::unique_ptr<thrift::SetKeyValsResult>>
+  folly::coro::movable_task<std::unique_ptr<thrift::SetKeyValsResult>>
   co_setKvStoreKeyValues(
       std::unique_ptr<thrift::KeySetParams> setParams,
       std::unique_ptr<std::string> area) override;
@@ -113,8 +113,8 @@ class KvStoreServiceHandler final : public thrift::KvStoreServiceSvIf,
   /*
    * API to dump existing peers in a specified area
    */
-  folly::coro::Task<std::unique_ptr<thrift::PeersMap>> co_getKvStorePeersArea(
-      std::unique_ptr<std::string> area) override;
+  folly::coro::movable_task<std::unique_ptr<thrift::PeersMap>>
+  co_getKvStorePeersArea(std::unique_ptr<std::string> area) override;
 
  private:
   /*

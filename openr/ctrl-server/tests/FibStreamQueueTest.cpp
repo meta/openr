@@ -78,11 +78,12 @@ CO_TEST_P(FibStreamQueueTest, OversizedMessageFitsAloneAndTinyFloodIsBounded) {
 CO_TEST_P(FibStreamQueueTest, CloseAndCancellationWakeWaitingConsumer) {
   FibStreamQueue queue(1, GetParam());
   auto closed = co_await folly::coro::co_awaitTry(
-      folly::coro::collectAll(queue.pop(), [&]() -> folly::coro::Task<void> {
-        queue.close(
-            folly::make_exception_wrapper<std::runtime_error>("stopped"));
-        co_return;
-      }()));
+      folly::coro::collectAll(
+          queue.pop(), [&]() -> folly::coro::movable_task<void> {
+            queue.close(
+                folly::make_exception_wrapper<std::runtime_error>("stopped"));
+            co_return;
+          }()));
   EXPECT_TRUE(closed.hasException<std::runtime_error>());
 
   FibStreamQueue cancelled(2, GetParam());
@@ -90,7 +91,7 @@ CO_TEST_P(FibStreamQueueTest, CloseAndCancellationWakeWaitingConsumer) {
   auto result = co_await folly::coro::co_awaitTry(
       folly::coro::collectAll(
           folly::coro::co_withCancellation(cancel.getToken(), cancelled.pop()),
-          [&]() -> folly::coro::Task<void> {
+          [&]() -> folly::coro::movable_task<void> {
             cancel.requestCancellation();
             co_return;
           }()));

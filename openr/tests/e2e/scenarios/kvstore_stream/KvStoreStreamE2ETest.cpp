@@ -97,13 +97,13 @@ class Subscriber {
     });
   }
 
-  folly::coro::Task<Batch>
+  folly::coro::movable_task<Batch>
   subscribe(thrift::KeyDumpParams filter, std::set<std::string> areas) {
     co_return co_await co_withExecutor(
         thread_.getEventBase(), open(std::move(filter), std::move(areas)));
   }
 
-  folly::coro::Task<Batch>
+  folly::coro::movable_task<Batch>
   through(ScopedKey marker, bool expiry = false) {
     co_return co_await co_withExecutor(
         thread_.getEventBase(),
@@ -114,7 +114,7 @@ class Subscriber {
   const char* const name;
 
  private:
-  folly::coro::Task<Batch>
+  folly::coro::movable_task<Batch>
   open(thrift::KeyDumpParams filter, std::set<std::string> areas) {
     client_ =
         std::make_unique<CtrlClient>(connect(*thread_.getEventBase(), port_));
@@ -128,7 +128,7 @@ class Subscriber {
     co_return snapshot;
   }
 
-  folly::coro::Task<Batch>
+  folly::coro::movable_task<Batch>
   readThrough(ScopedKey marker, bool expiry) {
     Batch batch;
     while (auto next = co_await stream_->next()) {
@@ -173,7 +173,7 @@ expectValues(
   EXPECT_TRUE(actual.expired.empty());
 }
 
-folly::coro::Task<void>
+folly::coro::movable_task<void>
 publishBoundary(KvClient& wire, thrift::Value a, thrift::Value b) {
   publish(wire, kAreaA, {{kBoundary, std::move(a)}});
   publish(wire, kAreaB, {{kBoundary, std::move(b)}});
