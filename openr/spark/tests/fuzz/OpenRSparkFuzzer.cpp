@@ -5,9 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <chrono>
 #include <string>
 #include <vector>
 
+#include <folly/logging/xlog.h>
 #include <glog/logging.h>
 
 #include <openr/config/Config.h>
@@ -96,6 +98,20 @@ class Fixture {
         true /* isUp */,
         ifIndex1 /* ifIndex */,
         {ip1V4, ip1V6} /* networks */)});
+    /*
+     * Spark adds the interface in its own thread, and a packet that comes
+     * earlier fails.
+     */
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    size_t numInterfaces = 0;
+    while (numInterfaces == 0) {
+      XCHECK(
+          std::chrono::steady_clock::now() < deadline,
+          "Spark did not add its interface in 5 seconds");
+      node1->runInSparkThreadAndWait(
+          [&]() { numInterfaces = node1->getInterfaceDbSize(); });
+    }
     testfd = MockIoProviderUtils::createSocketAndJoinGroup(
         mockIoProvider, ifIndex2, folly::IPAddress(kDiscardMulticastAddr));
   }
@@ -149,16 +165,18 @@ fuzzSparkMessage(uint8_t* data, size_t len) {
 
 extern "C" int
 LLVMFuzzerTestOneInput(uint8_t* Data, size_t Size) {
+  /*
+   * Create the fixture with the first input, not in
+   * LionheadFuzzerCustomInitialize(). AFL++ forks between the two, and a forked
+   * process does not have the Spark thread of its parent.
+   */
+  if (!fixture) {
+    fixture = std::make_shared<Fixture>();
+    fixture->testfd =
+        fixture->mockIoProvider->socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+  }
+
   fuzzSparkMessage(Data, Size);
-
-  return 0;
-}
-
-extern "C" int
-LionheadFuzzerCustomInitialize(int*, char***) {
-  fixture = std::make_shared<Fixture>();
-  fixture->testfd =
-      fixture->mockIoProvider->socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
 
   return 0;
 }
